@@ -15,8 +15,6 @@ tools/build-test/
 
 # ---- local release artifact (published as a GitHub Release instead) ----
 SAM-Modern-zhCN.zip
-# 安装程序由 setup/build-setup.mjs 生成，跟着 Release 发，不进仓库
-SAM-Modern-Setup.exe
 # 编译产物里的调试符号（tools/icongen.pdb 是历史跟踪文件，不在此列）
 build/*.pdb
 

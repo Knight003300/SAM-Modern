@@ -5071,7 +5071,7 @@
   }
 
   window.SAM = {
-    version: '1.9.11',
+    version: '2.0.0',
     handleEvent: handleEvent,
     mock: enterMock,
     getState: function () {
