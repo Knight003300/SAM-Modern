@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
 using System.IO;
@@ -25,6 +26,10 @@ namespace SAM.Modern
             public string Name;
             public string Url;
             public string Body;
+            /// <summary>可下载的 zip 资产地址（GitHub release 里的 SAM-Modern-*.zip）。没有则为空。</summary>
+            public string AssetUrl;
+            public string AssetName;
+            public long AssetSize;
         }
 
         /// <summary>
@@ -53,8 +58,10 @@ namespace SAM.Modern
                     return result;
                 }
                 if (string.IsNullOrEmpty(result.Url)) result.Url = ReleasesUrl;
+                PickAsset(root, result);
                 result.Ok = true;
-                Log.Write("update: latest tag=" + result.Tag);
+                Log.Write("update: latest tag=" + result.Tag + " asset=" +
+                    (string.IsNullOrEmpty(result.AssetName) ? "<none>" : result.AssetName));
                 return result;
             }
             catch (Exception error)
@@ -63,6 +70,39 @@ namespace SAM.Modern
                 result.Failure = Describe(error);
                 return result;
             }
+        }
+
+        /// <summary>
+        /// 从 release 的 assets 里挑一个可自动安装的包：优先 zip（本项目发的就是 SAM-Modern-zhCN.zip）。
+        /// 找不到 zip 时返回空，前端会退回「打开发布页」。
+        /// </summary>
+        private static void PickAsset(Dictionary<string, object> root, UpdateResult result)
+        {
+            object raw;
+            if (root.TryGetValue("assets", out raw) == false) return;
+            var list = raw as List<object>;
+            if (list == null) return;
+
+            Dictionary<string, object> best = null;
+            foreach (object item in list)
+            {
+                var asset = item as Dictionary<string, object>;
+                if (asset == null) continue;
+                string name = Trim(JsonParser.GetString(asset, "name"));
+                string url = Trim(JsonParser.GetString(asset, "browser_download_url"));
+                if (string.IsNullOrEmpty(url)) continue;
+                if (name.EndsWith(".zip", StringComparison.OrdinalIgnoreCase) == false) continue;
+                // 优先带 zhCN / SAM-Modern 字样的包
+                bool preferred = name.IndexOf("zhCN", StringComparison.OrdinalIgnoreCase) >= 0
+                    || name.IndexOf("SAM-Modern", StringComparison.OrdinalIgnoreCase) >= 0;
+                if (best == null || preferred) best = asset;
+                if (preferred) break;
+            }
+            if (best == null) return;
+            result.AssetName = Trim(JsonParser.GetString(best, "name"));
+            result.AssetUrl = Trim(JsonParser.GetString(best, "browser_download_url"));
+            try { result.AssetSize = (long)JsonParser.GetNumber(best, "size", 0); }
+            catch (Exception) { result.AssetSize = 0; }
         }
 
         /// <summary>用系统默认浏览器打开链接。只放行 http/https，避免把任意字符串丢给 shell。</summary>
@@ -101,8 +141,7 @@ namespace SAM.Modern
             return "检查更新时出错：" + error.Message;
         }
 
-        private static string Download(string url)
-        {
+        private static string Download(string url)        {
             ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12;
 
             var request = (HttpWebRequest)WebRequest.Create(url);

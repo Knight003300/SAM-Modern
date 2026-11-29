@@ -21,7 +21,7 @@ function walk(dir, out = []) {
   return out;
 }
 
-const standardRefs = ['mscorlib.dll','System.dll','System.Core.dll','System.Drawing.dll','System.Windows.Forms.dll','System.Xml.dll','System.Data.dll','System.Runtime.Serialization.dll']
+const standardRefs = ['mscorlib.dll','System.dll','System.Core.dll','System.Drawing.dll','System.Windows.Forms.dll','System.Xml.dll','System.Data.dll','System.Runtime.Serialization.dll','System.IO.Compression.dll','System.IO.Compression.FileSystem.dll']
   .map(n => path.join(REF, n));
 
 export function build(opts) {

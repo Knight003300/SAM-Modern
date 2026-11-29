@@ -30,6 +30,16 @@ namespace SAM.Modern
         private const int WmEraseBkgnd = 0x0014;
         private const int WmNcPaint = 0x0085;
         private const int WmNcActivate = 0x0086;
+        private const int WmNcLButtonDownMsg = 0x00A1;
+        private const int WmMouseMove = 0x0200;
+        private const int WmLButtonUp = 0x0202;
+        private const int WmNcLButtonUp = 0x00A2;
+        private const int WmCancelMode = 0x001F;
+        private const int WmSizing = 0x0214;
+        private const int WmMove = 0x0003;
+        private const int WmWindowPosChanging = 0x0046;
+        private const int WmEnterSizeMove = 0x0231;
+        private const int WmExitSizeMove = 0x0232;
         private const int CornerRadius = 10;
 
         [DllImport("user32.dll")]
@@ -45,6 +55,21 @@ namespace SAM.Modern
         private static extern int SetWindowRgn(IntPtr hWnd, IntPtr hRgn, bool redraw);
 
         [DllImport("user32.dll")]
+        private static extern bool RedrawWindow(IntPtr hWnd, IntPtr rectUpdate, IntPtr regionUpdate, uint flags);
+
+        [DllImport("user32.dll")]
+        private static extern bool RedrawWindow(IntPtr hWnd, ref NativeRect rectUpdate, IntPtr regionUpdate, uint flags);
+
+        private const uint RdwInvalidate = 0x0001;
+        private const uint RdwUpdatenow = 0x0100;
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr SetCapture(IntPtr hWnd);
+
+        [DllImport("user32.dll")]
+        private static extern bool GetCursorPos(ref NativePoint point);
+
+        [DllImport("user32.dll")]
         private static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
 
         [DllImport("user32.dll")]
@@ -52,6 +77,17 @@ namespace SAM.Modern
 
         [DllImport("user32.dll")]
         private static extern bool GetMonitorInfo(IntPtr monitor, ref MonitorInfo info);
+
+        [DllImport("user32.dll")]
+        private static extern bool GetWindowRect(IntPtr hWnd, ref NativeRect rect);
+
+        private const uint SwpNozorder = 0x0004;
+        private const uint SwpNoactivate = 0x0010;
+        private const uint SwpFramechanged = 0x0020;
+        private const uint SwpNoredraw = 0x0008;
+
+        [DllImport("user32.dll")]
+        private static extern bool SetWindowPos(IntPtr hWnd, IntPtr after, int x, int y, int width, int height, uint flags);
 
         [StructLayout(LayoutKind.Sequential)]
         private struct NativePoint
@@ -826,13 +862,125 @@ namespace SAM.Modern
             this.ApplyRoundedRegion();
             this.SyncNormalBounds();
             this.BroadcastWindowState();
+            this.RefreshWindowRegion();
+        }
+
+        private System.Windows.Forms.Timer _redrawTimer;
+
+        /// <summary>
+        /// Windows 11 的 DWM 圆角（DWMWA_WINDOW_CORNER_PREFERENCE=DWMWCP_ROUND）给窗口挂了一个
+        /// region。窗口 resize 后 DWM 不会按新尺寸重建它，会引出两类问题：
+        ///   1) 最大化后 region 还停在初始尺寸，DWM 只合成 region 内的部分 —— 页面只画在
+        ///      左上角一块，右侧和底部是未绘制的黑带（上一轮修的就是这个）；
+        ///   2) 拖动边框拉伸时，系统用斜线 hatch 画「新矩形减旧矩形」的预览，旧 region 让
+        ///      hatch 像素残留在顶边/底边，松手后也不消失（本轮修的就是这个）。
+        /// 所以每次 resize 都立刻清掉旧 region（SetWindowRgn(NULL) 很轻量，拖拽期间不卡），
+        /// 再在尺寸稳定后做一次整窗重绘，把 hatch 覆盖掉。
+        /// </summary>
+        private void RefreshWindowRegion()
+        {
+            if (this._nativeRounded == false) return; // 旧系统用自绘 region，ApplyRoundedRegion 已处理
+            try
+            {
+                if (this.IsHandleCreated == false || this.IsDisposed) return;
+                // redraw=false：只换 region，不强制重画。传 true 会在每次 resize 时插一次
+                // 同步重绘，拖标题栏还原时叠上系统的 move 循环就是肉眼可见的连闪。
+                SetWindowRgn(this.Handle, IntPtr.Zero, false);
+            }
+            catch (Exception error)
+            {
+                Log.Write("region refresh failed", error);
+            }
+            // 拖拽（自定义 resize）或系统的 move/size 模态循环期间都不要排队整窗重绘：
+            // 那期间每帧一次「整窗重画」就是用户看到的「闪几下」。
+            if (this._customResizing || this._inSizeMove) return;
+            this.ScheduleFullRedraw();
+        }
+
+        /// <summary>
+        /// 尺寸稳定后（90ms 内没有新的 resize）做一次整窗重绘作为收尾。
+        /// 不要加 RDW_ERASE —— 那是每帧「先擦掉整窗再重画」，拖拽时会闪屏。
+        /// </summary>
+        private void ScheduleFullRedraw()
+        {
+            if (this._redrawTimer == null)
+            {
+                var t = new System.Windows.Forms.Timer { Interval = 90 };
+                t.Tick += delegate
+                {
+                    t.Stop();
+                    this.DoFullRedraw();
+                };
+                this._redrawTimer = t;
+            }
+            this._redrawTimer.Stop();
+            this._redrawTimer.Start();
+        }
+
+        private void DoFullRedraw()
+        {
+            this.RefreshWindowRegionNow();
+        }
+
+        /// <summary>
+        /// 清掉 DWM 圆角留下的旧 region，让 DWM 按当前窗口尺寸重套。
+        /// 只做 region，不强制重绘 —— 重绘交给系统正常的 WM_PAINT / WebView2 自己，
+        /// 避免每帧擦除+重画造成的闪屏。
+        /// </summary>
+        private void RefreshWindowRegionOnly()
+        {
+            try
+            {
+                if (this.IsHandleCreated == false || this.IsDisposed) return;
+                if (this._nativeRounded) SetWindowRgn(this.Handle, IntPtr.Zero, false);
+            }
+            catch (Exception error)
+            {
+                Log.Write("region refresh failed", error);
+            }
+        }
+
+        /// <summary>
+        /// 松手/尺寸定型后做一次整窗重绘，把 sizing 期间可能残留的预览框擦掉。
+        /// 注意不能带 RDW_ERASE：那会先用背景色抹掉整个窗口再重画，拖拽中每帧都做
+        /// 就是肉眼可见的闪屏（录屏里表现为帧大小在「纯色小帧」和「大面积重绘帧」之间跳变）。
+        /// </summary>
+        private void RefreshWindowRegionNow()
+        {
+            try
+            {
+                if (this.IsHandleCreated == false || this.IsDisposed) return;
+                if (this._nativeRounded) SetWindowRgn(this.Handle, IntPtr.Zero, false);
+                const uint RdwAllchildren = 0x0080;
+                const uint RdwFrame = 0x0400;
+                RedrawWindow(this.Handle, IntPtr.Zero, IntPtr.Zero,
+                    RdwInvalidate | RdwAllchildren | RdwUpdatenow | RdwFrame);
+            }
+            catch (Exception error)
+            {
+                Log.Write("full redraw failed", error);
+            }
+        }
+
+        protected override void SetVisibleCore(bool value)
+        {
+            base.SetVisibleCore(value);
+            if (value)
+            {
+                // 隐藏待命的窗口被唤回时 WinForms 的 Bounds 缓存可能落后于真实矩形；
+                // 这里以系统为准校准一次，别让「记住的最大化前矩形」存进脏数据。
+                this._normalBounds = this.ActualWindowRect;
+            }
         }
 
         private Rectangle _normalBounds;
         private bool _wasMaximized;
         private bool _restoringBounds;
+        private bool _pendingRestore;
+        private bool _inSizeMove;
         private System.Windows.Forms.Timer _restoreTimer;
         private Rectangle _restoreTarget;
+        private int _restoreAttempts;
 
         /// <summary>
         /// 无边框窗（WS_THICKFRAME + 客户区吃满整个窗口）有个副作用：系统按「最大化矩形减去边框」推算还原尺寸，
@@ -852,48 +1000,288 @@ namespace SAM.Modern
             if (this._wasMaximized)
             {
                 this._wasMaximized = false;
-                if (this._normalBounds.IsEmpty == false) this.StartRestoreNormalBounds(this._normalBounds);
+                if (this._normalBounds.IsEmpty == false)
+                {
+                    // 拖标题栏还原时，系统正处在 move 模态循环里：此刻不能去 SetWindowPos，
+                    // 那会和用户的拖动抢位置，窗口被反复摆放几下 = 肉眼看到的连闪。
+                    // 先记下待修正，等松手（WM_EXITSIZEMOVE）之后再一次性摆正。
+                    if (this._inSizeMove)
+                    {
+                        this._pendingRestore = true;
+                        return;
+                    }
+                    this.StartRestoreNormalBounds(this._normalBounds);
+                }
                 return;
             }
 
             if (this._restoreTimer != null) return;
+            if (this._inSizeMove) return; // 拖动中别覆盖已记住的正常矩形
             if (this._revealed && this.Visible)
             {
-                this._normalBounds = this.Bounds;
+                // 记真实窗口矩形而不是 WinForms 缓存：残尸态下两者可能不一致。
+                this._normalBounds = this.ActualWindowRect;
             }
         }
 
         /// <summary>
-        /// 系统自己会把「还原矩形」再改一次（它按最大化矩形减边框推算，边框是 0 于是越还原越大），
-        /// 单次赋值会被它随后覆盖。这里用短命计时器连按几帧，直到窗口真的停在记录值上。
+        /// 还原后的尺寸摆正。系统在还原动作之后会再发一次 SetWindowPos，把还原矩形按
+        /// 「客户区 + 看不见的窗口边框」重算一遍（无边框窗的客户区=整个窗口，边框是 0，
+        /// 于是每还原一次就 +16px）。这套修正会在系统那一步落定之后把窗口矩形写回
+        /// 记住的最大化前值 —— 系统安分下来之后普通 SetWindowPos 是稳定的（实测）。
         /// </summary>
         private void StartRestoreNormalBounds(Rectangle target)
         {
+            // 上一个窗口记下的位置可能来自更大的屏幕：夹回当前工作区，别把窗口摆到屏幕外。
+            Rectangle work = Screen.FromRectangle(target).WorkingArea;
+            target = new Rectangle(
+                Math.Max(work.Left, Math.Min(target.Left, work.Right - 320)),
+                Math.Max(work.Top, Math.Min(target.Top, work.Bottom - 240)),
+                Math.Min(target.Width, work.Width),
+                Math.Min(target.Height, work.Height));
+
             this._restoreTarget = target;
+            this._restoreAttempts = 0;
+            this._restoreStartedAt = Environment.TickCount;
             if (this._restoreTimer != null) return;
             var timer = new System.Windows.Forms.Timer();
             this._restoreTimer = timer;
+            // 16ms ≈ 一帧：系统还原后的 +16px 漂移必须在一帧内摆正，否则那一下会被看见。
             timer.Interval = 16;
-            int ticks = 0;
             timer.Tick += delegate
             {
-                ticks++;
-                if (ticks > 40 || this.IsDisposed || this.WindowState != FormWindowState.Normal)
+                // 只在「仍是 Normal」时继续；用户又点了最大化/最小化就立刻停手。
+                if (this.IsDisposed || this.WindowState != FormWindowState.Normal ||
+                    this._restoreAttempts >= RestoreAttemptsMax)
                 {
-                    timer.Stop();
-                    timer.Dispose();
-                    this._restoreTimer = null;
+                    this.StopRestoreTimer();
                     return;
                 }
-                if (this.Bounds == this._restoreTarget) return;
-                try
+                // 系统那一步（+16px）落定得很快（实测十几毫秒），等太久会一直显示错误尺寸。
+                // 只留一帧余量，随后立刻用 NOREDRAW 摆正。
+                if (this._restoreAttempts == 0 &&
+                    Environment.TickCount - this._restoreStartedAt < RestoreSettleDelayMs)
                 {
-                    this._restoringBounds = true;
-                    this.Bounds = this._restoreTarget;
+                    return;
                 }
+                if (this.ActualWindowRect == this._restoreTarget)
+                {
+                    this.StopRestoreTimer();
+                    return;
+                }
+                this._restoreAttempts++;
+                this._restoringBounds = true;
+                try { this.ApplyNormalPlacement(this._restoreTarget); }
                 finally { this._restoringBounds = false; }
             };
             timer.Start();
+        }
+
+        /// <summary>
+        /// 模态循环期间攒下的还原修正，在松手后一次性做完。
+        /// 关键：只修「尺寸」漂移，位置用窗口当前的实际位置 —— 用户是拖标题栏把窗口
+        /// 挪到别处的，把位置改回旧的记忆值会让窗口跳一下。
+        /// </summary>
+        private void FlushPendingRestore()
+        {
+            if (this._pendingRestore == false) return;
+            this._pendingRestore = false;
+            if (this.IsDisposed) return;
+            if (this.WindowState != FormWindowState.Normal) return;
+            if (this._normalBounds.IsEmpty) return;
+
+            Rectangle actual = this.ActualWindowRect;
+            Size targetSize = this._normalBounds.Size;
+            Log.Write("flush restore: actual=" + actual + " remembered=" + this._normalBounds);
+
+            // 尺寸已经正确：只把这次的位置记成新的「正常矩形」，不动窗口。
+            if (actual.Width == targetSize.Width && actual.Height == targetSize.Height)
+            {
+                this._normalBounds = actual;
+                this._restoreTarget = actual;
+                Log.Write("flush restore: size ok, position remembered as " + actual);
+                return;
+            }
+
+            // 尺寸有漂移（系统按最大化矩形减边框又加了 16px）：保持左上角不变，只改宽高。
+            Rectangle fixedRect = new Rectangle(actual.Left, actual.Top, targetSize.Width, targetSize.Height);
+            this._restoreTarget = fixedRect;
+            this._restoringBounds = true;
+            try { this.ApplyNormalPlacement(fixedRect); }
+            finally { this._restoringBounds = false; }
+            this._normalBounds = fixedRect;
+            Log.Write("deferred restore applied: " + actual + " -> " + fixedRect);
+        }
+
+        /// <summary>WINDOWPOS：WM_WINDOWPOSCHANGING 的参数，用来在系统落定前改写目标矩形。</summary>
+        [StructLayout(LayoutKind.Sequential)]
+        private struct WindowPos
+        {
+            public IntPtr Window;
+            public IntPtr After;
+            public int X;
+            public int Y;
+            public int Width;
+            public int Height;
+            public uint Flags;
+        }
+
+        /// <summary>
+        /// 拦截系统还原时的「+16px」定位请求：把目标宽高直接改成记住的正常尺寸。
+        /// 返回 true 表示已处理（调用方不要再交给 DefWindowProc）。
+        /// 只处理「尺寸正好等于正常尺寸 + 边框」这一种情况，其它一切照旧，避免误伤正常 resize。
+        /// </summary>
+        private bool CorrectRestoreWindowPos(ref Message m)
+        {
+            try
+            {
+                if (m.LParam == IntPtr.Zero) return false;
+                var wp = (WindowPos)Marshal.PtrToStructure(m.LParam, typeof(WindowPos));
+                int targetW = this._normalBounds.Width;
+                int targetH = this._normalBounds.Height;
+                if (targetW <= 0 || targetH <= 0) return false;
+
+                // 只修正「宽高各多 16px」这一种漂移（SM_CXSIZEFRAME*2 + SM_CXPADDEDBORDER*2）。
+                const int border = 16;
+                bool isDrift = (wp.Width == targetW + border && wp.Height == targetH + border);
+                if (isDrift == false) return false;
+
+                wp.Width = targetW;
+                wp.Height = targetH;
+                Marshal.StructureToPtr(wp, m.LParam, false);
+                Log.Write("windowpos changing corrected: " + (targetW + border) + "x" + (targetH + border) +
+                    " -> " + targetW + "x" + targetH);
+                // 交回 base 让它按修正后的值走完流程
+                return false;
+            }
+            catch (Exception error)
+            {
+                Log.Write("windowpos changing correction failed", error);
+                return false;
+            }
+        }
+
+        /// <summary>
+        /// 只重绘窗口四周那圈 Padding 环（自绘边框 + 圆角），不碰中间的 WebView2 区域。
+        /// 拖拽/移动窗口时，整窗强制重绘会让 WebView2 内容跟着闪，所以不能那么做；
+        /// 但那圈环如果不重绘，窗口移动后顶边会留下一条没刷到的旧像素 / 黑带。
+        /// 环很窄（8px），单独失效它既便宜又不会引起内容闪烁。
+        /// </summary>
+        private void InvalidateFrameRing()
+        {
+            try
+            {
+                if (this.IsHandleCreated == false || this.IsDisposed) return;
+                int w = this.ClientSize.Width;
+                int h = this.ClientSize.Height;
+                if (w < 8 || h < 8) return;
+                int p = this.Padding.Left;          // 8
+                if (p <= 0) return;
+
+                // 四条带各自失效；RDW_UPDATENOW 让它们在本次消息里就画掉，避免留下空窗
+                NativeRect band = new NativeRect();
+                band.Left = 0; band.Top = 0; band.Right = w; band.Bottom = p;
+                RedrawWindow(this.Handle, ref band, IntPtr.Zero, RdwInvalidate | RdwUpdatenow);
+
+                band.Left = 0; band.Top = h - p; band.Right = w; band.Bottom = h;
+                RedrawWindow(this.Handle, ref band, IntPtr.Zero, RdwInvalidate | RdwUpdatenow);
+
+                band.Left = 0; band.Top = 0; band.Right = p; band.Bottom = h;
+                RedrawWindow(this.Handle, ref band, IntPtr.Zero, RdwInvalidate | RdwUpdatenow);
+
+                band.Left = w - p; band.Top = 0; band.Right = w; band.Bottom = h;
+                RedrawWindow(this.Handle, ref band, IntPtr.Zero, RdwInvalidate | RdwUpdatenow);
+            }
+            catch (Exception) { }
+        }
+
+        private void StopRestoreTimer()
+        {
+            if (this._restoreTimer == null) return;
+            this._restoreTimer.Stop();
+            this._restoreTimer.Dispose();
+            this._restoreTimer = null;
+            if (this._restoreAttempts > 0)
+            {
+                Log.Write("restore settle: attempts=" + this._restoreAttempts + " rect=" + this.ActualWindowRect +
+                    " target=" + this._restoreTarget);
+            }
+        }
+
+        // 系统还原后的 +16px 漂移必须在一帧内摆正，否则那一帧会被看见（实测只差 11~18ms 就已经上屏）。
+        // 不等任何延迟，第一次 tick 立刻动手。
+        private const int RestoreAttemptsMax = 4;
+        private const int RestoreSettleDelayMs = 0;
+        private int _restoreStartedAt;
+
+        private void ApplyNormalPlacement(Rectangle rect)
+        {
+            // 直接写窗口矩形（绕过 WinForms 的 Bounds 管线，避免它按缓存的还原矩形再摆一次）。
+            // 系统会把这个矩形同步成自己记账的还原矩形（rcNormalPosition），下一轮还原就从正确矩形出发。
+            //
+            // SWP_NOREDRAW：系统「还原」时会先按「客户区 + 看不见的边框」把窗口摆成 1296x856
+            // （比正确值宽高各多 16px），如果这一步被画出来，用户就看见窗口闪一下变大再缩回。
+            // 带上 NOREDRAW 改写这一步不产生任何绘制，随后我们自己重画一帧正确的内容。
+            if (SetWindowPos(this.Handle, IntPtr.Zero, rect.Left, rect.Top, rect.Width, rect.Height,
+                SwpNozorder | SwpNoactivate | SwpNoredraw))
+            {
+                this.RefreshWindowRegionOnly();
+                RedrawWindow(this.Handle, IntPtr.Zero, IntPtr.Zero,
+                    0x0001 | 0x0100); // INVALIDATE | UPDATENOW
+                return;
+            }
+            // SetWindowPos 被拒（极少见）时退回普通赋值；即使系统再补一圈边框也比停在大一圈强。
+            this.Bounds = rect;
+        }
+
+        /// <summary>真实窗口矩形（GetWindowRect）。WinForms 的 Bounds 缓存在系统外部改窗口时可能落后。</summary>
+        private Rectangle ActualWindowRect
+        {
+            get
+            {
+                if (this.IsHandleCreated == false) return this.Bounds;
+                var rect = new NativeRect();
+                if (GetWindowRect(this.Handle, ref rect) == false) return this.Bounds;
+                return Rectangle.FromLTRB(rect.Left, rect.Top, rect.Right, rect.Bottom);
+            }
+        }
+
+        /// <summary>最大化矩形：无边框窗接管了 WM_GETMINMAXINFO，最大化就是所在显示器的工作区。</summary>
+        private Rectangle MaximizeWorkArea
+        {
+            get
+            {
+                Rectangle fallback = Screen.FromHandle(this.Handle).WorkingArea;
+                try
+                {
+                    IntPtr monitor = MonitorFromWindow(this.Handle, MonitorDefaultToNearest);
+                    if (monitor == IntPtr.Zero) return fallback;
+                    var info = new MonitorInfo();
+                    info.Size = Marshal.SizeOf(typeof(MonitorInfo));
+                    if (GetMonitorInfo(monitor, ref info) == false) return fallback;
+                    return Rectangle.FromLTRB(info.Work.Left, info.Work.Top, info.Work.Right, info.Work.Bottom);
+                }
+                catch (Exception) { return fallback; }
+            }
+        }
+
+        /// <summary>
+        /// 「真的处于最大化」：状态位是最大化、且实际矩形铺满了工作区。
+        /// 系统贴边（Win+方向键）等外部操作会在状态位仍标着「最大化」时直接改窗口矩形
+        /// （残尸态：窗口变小、还停在半屏位置）。只看状态位的话，最大化按钮的语义会反过来：
+        /// 点了不放大，反而把窗口挪去还原矩形 —— 用户看到的就是「点全屏没效果，只会跑位」。
+        /// </summary>
+        private bool IsEffectivelyMaximized
+        {
+            get
+            {
+                if (this.WindowState != FormWindowState.Maximized) return false;
+                if (this.IsHandleCreated == false) return true;
+                Rectangle work = this.MaximizeWorkArea;
+                Rectangle actual = this.ActualWindowRect;
+                return actual.Left <= work.Left && actual.Top <= work.Top &&
+                       actual.Right >= work.Right && actual.Bottom >= work.Bottom;
+            }
         }
 
         /// <summary>把最大化状态告诉页面：标题栏的「最大化 / 还原」图标靠它切换。</summary>
@@ -902,10 +1290,11 @@ namespace SAM.Modern
             try
             {
                 if (this._webReady == false) return;
-                bool maximized = this.WindowState == FormWindowState.Maximized;
+                // 残尸态下要按实际矩形上报，否则页面图标停在「还原」上，用户点下去却发现没反应。
+                bool maximized = this.IsEffectivelyMaximized;
                 if (maximized == this._lastMaximizedReport) return;
                 this._lastMaximizedReport = maximized;
-                Log.Write("window state maximized=" + maximized + " bounds=" + this.Bounds + " client=" + this.ClientSize +
+                Log.Write("window state maximized=" + maximized + " bounds=" + this.ActualWindowRect + " client=" + this.ClientSize +
                     " work=" + Screen.FromHandle(this.Handle).WorkingArea);
                 this.Bridge.Send("{\"ev\":\"window\",\"maximized\":" + (maximized ? "true" : "false") + "}");
             }
@@ -913,6 +1302,26 @@ namespace SAM.Modern
         }
 
         private bool _lastMaximizedReport;
+
+        /// <summary>
+        /// 标题栏「最大化 / 还原」的总开关。
+        /// 残尸态（状态位=最大化、实际矩形没铺满工作区）下 WinForms 会把再次赋值 Maximized 当成
+        /// 「已经是最大化」直接跳过 —— 必须先压回 Normal 让它清掉状态位，再立刻赋 Maximized。
+        /// </summary>
+        private void ToggleMaximize()
+        {
+            if (this.IsEffectivelyMaximized)
+            {
+                this.WindowState = FormWindowState.Normal;
+                return;
+            }
+            if (this.WindowState == FormWindowState.Maximized)
+            {
+                this.WindowState = FormWindowState.Normal;
+                if (this.IsDisposed) return;
+            }
+            this.WindowState = FormWindowState.Maximized;
+        }
 
         /// <summary>Windows 11 交给 DWM 圆角；旧系统用窗口区域裁出同样的圆角。</summary>
         private void ApplyRoundedRegion()
@@ -1157,9 +1566,7 @@ namespace SAM.Modern
                     this.WindowState = FormWindowState.Minimized;
                     return true;
                 case "win/maximize":
-                    this.WindowState = this.WindowState == FormWindowState.Maximized
-                        ? FormWindowState.Normal
-                        : FormWindowState.Maximized;
+                    this.ToggleMaximize();
                     return true;
                 case "win/close":
                     this.Close();
@@ -1211,6 +1618,11 @@ namespace SAM.Modern
             if (string.Equals(cmd, "app/checkUpdate", StringComparison.Ordinal))
             {
                 this.CheckUpdate();
+                return;
+            }
+            if (string.Equals(cmd, "app/installUpdate", StringComparison.Ordinal))
+            {
+                this.InstallUpdate(message);
                 return;
             }
             if (string.Equals(cmd, "app/openUrl", StringComparison.Ordinal))
@@ -1269,9 +1681,94 @@ namespace SAM.Modern
             });
         }
 
-        private void SendUpdateResult(AppInfo.UpdateResult result)
+        /// <summary>
+        /// 自动更新：后台下载 → 解压 → 写批处理替换 → 退出本进程让批处理接手。
+        /// 每一步都往页面推 updateProgress，下载失败只报错不退出。
+        /// </summary>
+        private void InstallUpdate(Dictionary<string, object> message)
         {
-            var b = new JsonBuilder();
+            string url = JsonParser.GetString(message, "url");
+            string tag = JsonParser.GetString(message, "tag");
+
+            this.Bridge.Status("正在下载更新…", true);
+            System.Threading.Tasks.Task.Run(delegate
+            {
+                try
+                {
+                    string zip = Updater.Download(url, delegate (int pct)
+                    {
+                        this.SendUpdateProgress("downloading", pct, null);
+                    });
+                    this.SendUpdateProgress("extracting", 100, null);
+                    string staged = Updater.Extract(zip);
+
+                    this.SendUpdateProgress("replacing", 100, null);
+                    string target = AppDomain.CurrentDomain.BaseDirectory.TrimEnd('\\');
+                    string exe = Application.ExecutablePath;
+                    int pid = System.Diagnostics.Process.GetCurrentProcess().Id;
+                    Updater.LaunchInstaller(staged, target, exe, pid);
+
+                    Log.Write("update: staged=" + staged + " target=" + target + " tag=" + tag);
+                    try
+                    {
+                        this.BeginInvoke((Action)delegate
+                        {
+                            this.Bridge.Status(string.Empty, false);
+                            var b = new JsonBuilder();
+                            b.BeginObject().Name("ev").Str("updateInstalled").Name("tag").Str(tag).EndObject();
+                            this.Channel.Send(b);
+                            // 给页面几百毫秒把「正在重启」显示出来，然后自己退出，
+                            // 让批处理拿到文件锁去替换。
+                            var timer = new System.Windows.Forms.Timer();
+                            timer.Interval = 900;
+                            timer.Tick += delegate
+                            {
+                                timer.Stop();
+                                timer.Dispose();
+                                this.Close();
+                            };
+                            timer.Start();
+                        });
+                    }
+                    catch (Exception)
+                    {
+                        // 窗口已关，没人收结果
+                    }
+                }
+                catch (Exception error)
+                {
+                    Log.Write("update: install failed", error);
+                    this.SendUpdateProgress("failed", 0, error.Message);
+                    try
+                    {
+                        this.BeginInvoke((Action)delegate { this.Bridge.Status(string.Empty, false); });
+                    }
+                    catch (Exception) { }
+                }
+            });
+        }
+
+        private void SendUpdateProgress(string phase, int pct, string failure)
+        {
+            try
+            {
+                this.BeginInvoke((Action)delegate
+                {
+                    var b = new JsonBuilder();
+                    b.BeginObject()
+                        .Name("ev").Str("updateProgress")
+                        .Name("phase").Str(phase)
+                        .Name("pct").Num(pct);
+                    if (string.IsNullOrEmpty(failure) == false) b.Name("failure").Str(failure);
+                    b.EndObject();
+                    this.Channel.Send(b);
+                });
+            }
+            catch (Exception) { }
+        }
+
+        private void SendUpdateResult(AppInfo.UpdateResult result)
+        {            var b = new JsonBuilder();
             b.BeginObject()
                 .Name("ev").Str("updateResult")
                 .Name("current").Str(AppInfo.Version)
@@ -1697,8 +2194,181 @@ namespace SAM.Modern
         /// <summary>DWMWA_BORDER_COLOR 用的是 COLORREF（0x00BBGGRR），和界面 --line 对齐。</summary>
         private static int BorderColorRef { get { return 0x00262626; } }
 
+        private bool _customResizing;
+        private int _resizeEdge;          // HTLEFT..HTBOTTOMRIGHT
+        private NativePoint _resizeStartCursor;
+        private NativeRect _resizeStartRect;
+
+        /// <summary>
+        /// 自己接管边框拉伸，绕开 Windows 的 sizing 模态循环。
+        /// 无边框 + DWM 圆角 + 高 DPI 虚拟显示器组合下，系统 sizing loop 会用斜线 hatch
+        /// 预览框代替实时窗口内容（连 SPI_SETDRAGFULLWINDOWS 都压不住），拖拽中看到的就是那圈
+        /// 斜线残影，且窗口内容松手才更新。这里在 NCLBUTTONDOWN 命中 resize 边框时不交给
+        /// DefWindowProc，改为 SetCapture + 逐帧 SetWindowPos 实时改尺寸：没有系统预览框，
+        /// 也就没有 hatch，页面跟着鼠标即时重排。
+        /// </summary>
+        private bool BeginCustomResize(int edge)
+        {
+            if (this.WindowState != FormWindowState.Normal) return false;
+            if (edge < HtLeft || edge > HtBottomRight) return false;
+
+            NativePoint cursor = new NativePoint();
+            if (GetCursorPos(ref cursor) == false) return false;
+            NativeRect rect = new NativeRect();
+            if (GetWindowRect(this.Handle, ref rect) == false) return false;
+
+            this._customResizing = true;
+            this._resizeEdge = edge;
+            this._resizeStartCursor = cursor;
+            this._resizeStartRect = rect;
+            SetCapture(this.Handle);
+            return true;
+        }
+
+        private void UpdateCustomResize()
+        {
+            if (this._customResizing == false || this.IsDisposed) return;
+            NativePoint cursor = new NativePoint();
+            if (GetCursorPos(ref cursor) == false) return;
+            int dx = cursor.X - this._resizeStartCursor.X;
+            int dy = cursor.Y - this._resizeStartCursor.Y;
+
+            int left = this._resizeStartRect.Left;
+            int top = this._resizeStartRect.Top;
+            int right = this._resizeStartRect.Right;
+            int bottom = this._resizeStartRect.Bottom;
+
+            bool west = this._resizeEdge == HtLeft || this._resizeEdge == HtTopLeft || this._resizeEdge == HtBottomLeft;
+            bool east = this._resizeEdge == HtRight || this._resizeEdge == HtTopRight || this._resizeEdge == HtBottomRight;
+            bool north = this._resizeEdge == HtTop || this._resizeEdge == HtTopLeft || this._resizeEdge == HtTopRight;
+            bool south = this._resizeEdge == HtBottom || this._resizeEdge == HtBottomLeft || this._resizeEdge == HtBottomRight;
+
+            if (west) left += dx;
+            if (east) right += dx;
+            if (north) top += dy;
+            if (south) bottom += dy;
+
+            int w = right - left;
+            int h = bottom - top;
+            if (w < this.MinimumSize.Width)
+            {
+                if (west) left = right - this.MinimumSize.Width;
+                else right = left + this.MinimumSize.Width;
+                w = this.MinimumSize.Width;
+            }
+            if (h < this.MinimumSize.Height)
+            {
+                if (north) top = bottom - this.MinimumSize.Height;
+                else bottom = top + this.MinimumSize.Height;
+                h = this.MinimumSize.Height;
+            }
+
+            // 拖拽中的每一帧只改窗口矩形本身：WebView2 会跟着 WM_SIZE 自己重排内容。
+            // 这里不能带 SWP_FRAMECHANGED（每帧强制重算非客户区，开销大且触发整窗重绘），
+            // 也不能调 RedrawWindow —— 那会让「擦除 + 重画」每帧发生一次，就是闪屏的来源。
+            // 只清掉 DWM 圆角留下的旧 region（否则最大化/拉大时右侧会留黑带）。
+            SetWindowPos(this.Handle, IntPtr.Zero, left, top, w, h,
+                SwpNozorder | SwpNoactivate);
+            this.RefreshWindowRegionOnly();
+            this.InvalidateFrameRing();
+        }
+
+        private void EndCustomResize()
+        {
+            if (this._customResizing == false) return;
+            this._customResizing = false;
+            ReleaseCapture();
+            // 松手后尺寸已定型，再做一次带重绘的收尾（这时不会闪，只画一帧）。
+            this.RefreshWindowRegionNow();
+        }
+
         protected override void WndProc(ref Message m)
         {
+            // 自定义 resize：把 resize 边框的 NCLBUTTONDOWN 拦下来，不进系统 sizing loop。
+            if (m.Msg == WmNcLButtonDownMsg && this.WindowState == FormWindowState.Normal)
+            {
+                int edge = (int)m.WParam;
+                if (edge >= HtLeft && edge <= HtBottomRight)
+                {
+                    if (this.BeginCustomResize(edge))
+                    {
+                        m.Result = IntPtr.Zero;
+                        return;
+                    }
+                }
+            }
+
+            if (m.Msg == WmMouseMove && this._customResizing)
+            {
+                this.UpdateCustomResize();
+                m.Result = IntPtr.Zero;
+                return;
+            }
+
+            if ((m.Msg == WmLButtonUp || m.Msg == WmNcLButtonUp) && this._customResizing)
+            {
+                this.EndCustomResize();
+                m.Result = IntPtr.Zero;
+                return;
+            }
+
+            if (m.Msg == WmCancelMode && this._customResizing)
+            {
+                this.EndCustomResize();
+                base.WndProc(ref m);
+                return;
+            }
+            // sizing 模态循环里：WM_TIMER / WM_PAINT 会被系统压住，等松手后一两秒才补发。
+            // WM_SIZING 是鼠标每移动一步都会同步送达窗口过程的消息，在这里清掉旧 region，
+            // 避免 DWM 按旧 region 合成导致右侧黑带。
+            // 注意只清 region、不强制重绘：每帧 RedrawWindow 会让「擦除+重画」高频发生，
+            // 那就是肉眼可见的闪屏（录屏里表现为纯色小帧和大面积重绘帧来回跳）。
+            if (m.Msg == WmSizing)
+            {
+                base.WndProc(ref m);
+                this.RefreshWindowRegionOnly();
+                return;
+            }
+
+            // 系统「还原」动画的第一帧会先把窗口摆成 1296x856（客户区 1280x840 + 看不见的边框 16px），
+            // 那一帧会被画出来 —— 就是用户看到的「闪一下」。这里在系统落定前直接把目标矩形改正，
+            // 让它从头就没设过错误值，屏幕上一帧都不会出现放大态。
+            if (m.Msg == WmWindowPosChanging && this._normalBounds.Width > 0)
+            {
+                this.CorrectRestoreWindowPos(ref m);
+                base.WndProc(ref m);
+                return;
+            }
+
+            // 拖标题栏移动窗口：窗口整体位移后，自绘的那圈 Padding 环（圆角边框）需要重刷，
+            // 否则顶边会残留一条没更新的旧像素（看起来就是一条黑带）。
+            // 只刷环、不碰中间的 WebView2 内容，所以不会像整窗重绘那样闪。
+            if (m.Msg == WmMove)
+            {
+                base.WndProc(ref m);
+                this.InvalidateFrameRing();
+                return;
+            }
+
+            // 系统 move/size 模态循环开始（拖标题栏 / 拖边框）：期间不要改窗口矩形、
+            // 不要强制重绘，否则会和用户的拖动抢位置，表现为窗口连闪几下。
+            if (m.Msg == WmEnterSizeMove)
+            {
+                this._inSizeMove = true;
+                base.WndProc(ref m);
+                return;
+            }
+
+            // 拖拽结束：先把循环期间攒下的活一次性做完，再做一次收尾重绘（只画一帧，不闪）。
+            if (m.Msg == WmExitSizeMove)
+            {
+                this._inSizeMove = false;
+                base.WndProc(ref m);
+                this.FlushPendingRestore();
+                this.DoFullRedraw();
+                return;
+            }
+
             // 兜底：任何情况下都别让系统用 COLOR_WINDOW（浅色）擦背景，
             // 一律用界面底色填，避免首帧出现浅色闪块。
             if (m.Msg == WmEraseBkgnd)

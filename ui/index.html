@@ -106,18 +106,11 @@
         <span>游戏库</span>
       </button>
 
-      <button type="button" class="btn btn--accent" id="btnRandom" title="按随机间隔逐个解锁成就，模拟真实游戏节奏">
+      <button type="button" class="btn btn--accent" id="btnRandom" title="按设定节奏逐个解锁成就，解锁时间会分散开，看起来像正常玩出来的">
         <svg class="btn__ico" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <path d="M4 5.6h3.2l5.6 8.8H16" /><path d="M13.4 12.2 16 14.4l-2.6 2.2" /><path d="M4 14.4h3.2l1.9-3" /><path d="M12.1 8.2 13.4 6.4H16" />
         </svg>
-        <span class="btn__label" id="randomLabel">随机时间解锁</span>
-      </button>
-
-      <button type="button" class="btn btn--ghost" id="btnSchedule" title="指定某个时刻开始解锁，到点自动执行">
-        <svg class="btn__ico" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <circle cx="10" cy="10" r="6.2" /><path d="M10 6.6V10l2.4 1.5" />
-        </svg>
-        <span class="btn__label">定时解锁</span>
+        <span class="btn__label" id="randomLabel">自动解锁</span>
       </button>
 
       <div class="toolbar__spacer"></div>
@@ -200,6 +193,17 @@
             <button type="button" class="seg__item" data-filter="rare" aria-pressed="false">稀有</button>
           </div>
 
+          <div class="seg seg--sort" id="achSortSeg" role="group" aria-label="成就排序" hidden>
+            <button type="button" class="seg__item is-active" data-sort="default" aria-pressed="true"
+                    title="按 Steam 返回的原始顺序">默认</button>
+            <button type="button" class="seg__item" data-sort="rarityAsc" aria-pressed="false"
+                    title="全服解锁率最低的在前（最稀有优先）">稀有 ↑</button>
+            <button type="button" class="seg__item" data-sort="rarityDesc" aria-pressed="false"
+                    title="全服解锁率最高的在前">稀有 ↓</button>
+            <button type="button" class="seg__item" data-sort="name" aria-pressed="false"
+                    title="按成就名称排序">名称</button>
+          </div>
+
           <div class="content-head__spacer"></div>
 
           <div class="actions" id="achActions">
@@ -230,6 +234,18 @@
               <span class="unlock-bar__fill" id="unlockBarFill"></span>
             </span>
             <button type="button" class="btn btn--ghost btn--sm" id="btnUnlockStop">停止</button>
+          </div>
+
+          <!-- 多选操作条：勾选任意成就后出现。点整行是勾选，右侧勾图标才是切换解锁状态。 -->
+          <div class="sel-bar" id="selBar" hidden>
+            <span class="sel-bar__count" id="selBarCount">已选 0 项</span>
+            <span class="sel-bar__acts">
+              <button type="button" class="btn btn--ghost btn--sm" data-sel="all">全选</button>
+              <button type="button" class="btn btn--ghost btn--sm" data-sel="none">清空</button>
+              <button type="button" class="btn btn--ghost btn--sm" data-sel="unlock">解锁选中</button>
+              <button type="button" class="btn btn--ghost btn--sm" data-sel="lock">锁定选中</button>
+              <button type="button" class="btn btn--ghost btn--sm" data-sel="auto" title="只对勾选的成就按间隔逐个解锁">自动解锁选中</button>
+            </span>
           </div>
 
           <div class="ach-list" id="achGrid"></div>

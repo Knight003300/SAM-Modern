@@ -52,6 +52,15 @@ namespace SAM.Modern
             return Path.Combine(install, "appcache", "stats", "UserGameStatsSchema_" + appId.ToString(CultureInfo.InvariantCulture) + ".bin");
         }
 
+        /// <summary>
+        /// 从成就架构的本地化节点里取文案。
+        ///
+        /// 回退顺序：目标语言 → 同语族的另一种中文（简↔繁）→ english → 节点本身的字符串 → fallback。
+        ///
+        /// 「简繁互补」这一步是必要的：不少游戏只翻了繁体没翻简体（或反过来），
+        /// 只按 schinese → english 回退的话，中文用户会看到一堆英文条目，
+        /// 而其实同一份架构里就有能看懂的中文。繁简互看远比看英文轻松。
+        /// </summary>
         public static string GetLocalizedString(SchemaKv root, string language, string fallback)
         {
             if (root == null || root.Valid == false) return fallback;
@@ -62,6 +71,14 @@ namespace SAM.Modern
                 if (localized.Valid && string.IsNullOrEmpty(localized.AsString(null)) == false) return localized.AsString(fallback);
             }
 
+            // 简繁互补：目标语言是中文时，先看另一种中文有没有值。
+            string sibling = ChineseSibling(language);
+            if (sibling != null)
+            {
+                var alt = root[sibling];
+                if (alt.Valid && string.IsNullOrEmpty(alt.AsString(null)) == false) return alt.AsString(fallback);
+            }
+
             if (string.Equals(language, "english", StringComparison.OrdinalIgnoreCase) == false)
             {
                 var english = root["english"];
@@ -70,6 +87,15 @@ namespace SAM.Modern
 
             if (string.IsNullOrEmpty(root.AsString(null)) == false) return root.AsString(fallback);
             return fallback;
+        }
+
+        /// <summary>返回另一种中文的语言代号（schinese ↔ tchinese），非中文返回 null。</summary>
+        private static string ChineseSibling(string language)
+        {
+            if (string.IsNullOrEmpty(language)) return null;
+            if (string.Equals(language, "schinese", StringComparison.OrdinalIgnoreCase)) return "tchinese";
+            if (string.Equals(language, "tchinese", StringComparison.OrdinalIgnoreCase)) return "schinese";
+            return null;
         }
 
         /// <summary>后台预读结果：解析失败的容器为 null，调用方回落到同步 Load。</summary>

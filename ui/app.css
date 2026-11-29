@@ -454,6 +454,19 @@ dt {
   cursor: default;
 }
 
+/* 排序组：紧跟在筛选组后面，用一条细竖线隔开，避免被看成同一组筛选按钮。
+   字号略小、内边距略窄 —— 它是次要控件，不该和「全部/已解锁/未解锁/稀有」抢视觉重量。 */
+.seg--sort {
+  margin-left: var(--s2);
+  padding-left: var(--s3);
+  border-left: 1px solid var(--line);
+}
+
+.seg--sort .seg__item {
+  padding: 0 var(--s2);
+  font-size: var(--t-micro);
+}
+
 /* 纯文字 tab：选中用下划线，不用底色 */
 .seg--tabs {
   gap: var(--s5);
@@ -1056,10 +1069,11 @@ dt {
   /* 这里写的是内容盒高度：真实行高 56 = 40 + 上下内边距 8×2。
      写 56 会让屏幕外的行按 72 估，滚动条长度和实际不符。 */
   contain-intrinsic-size: auto 40px;
-  grid-template-columns: 40px minmax(0, 1fr) auto 16px;
+  /* sel 是勾选框列，check 是右侧「切换解锁」按钮列 */
+  grid-template-columns: 18px 40px minmax(0, 1fr) auto 28px;
   grid-template-areas:
-    "icon name foot check"
-    "icon desc foot check";
+    "sel icon name foot check"
+    "sel icon desc foot check";
   align-items: center;
   column-gap: var(--s3);
   row-gap: 0;
@@ -1068,8 +1082,48 @@ dt {
   border-radius: var(--r);
   background: none;
   text-align: left;
+  cursor: pointer;
+  user-select: none;
   transition: background var(--dur) var(--ease),
     transform 110ms var(--ease-press);
+}
+
+/* 勾选态：整行淡底 + 左侧出现对勾。用 accent 的极淡填充，
+   既看得出选中，又不会把「已解锁」的绿色/未解锁的灰挤掉。 */
+.ach.is-selected {
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+}
+
+.ach.is-selected:hover {
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+}
+
+.ach__sel {
+  grid-area: sel;
+  display: grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  border-radius: 4px;
+  border: 1.5px solid var(--line-2, #3a3a42);
+  color: transparent;
+  transition: background var(--dur) var(--ease), border-color var(--dur) var(--ease);
+}
+
+.ach__sel svg {
+  width: 11px;
+  height: 11px;
+}
+
+.ach.is-selected .ach__sel {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #fff;
+}
+
+.ach:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
 }
 
 .ach:hover {
@@ -1159,13 +1213,21 @@ dt {
   flex: none;
 }
 
+/* 右侧的「切换解锁」按钮：一个独立的小圆点，和整行的勾选区分开。
+   已解锁时是实心 accent 勾，未解锁时是空心圈，hover 才显形。 */
 .ach__check {
   grid-area: check;
   display: grid;
   place-items: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border-radius: 50%;
+  background: none;
   color: var(--accent);
   opacity: 0;
-  transition: opacity var(--dur) var(--ease);
+  cursor: pointer;
+  transition: opacity var(--dur) var(--ease), background var(--dur) var(--ease);
 }
 
 .ach__check svg {
@@ -1177,9 +1239,22 @@ dt {
   opacity: 1;
 }
 
-.ach.is-locked:hover .ach__check {
-  opacity: .4;
+.ach__check:hover {
+  background: var(--bg-3);
+}
+
+.ach.is-locked .ach__check {
+  opacity: 0;
   color: var(--text-3);
+}
+
+.ach.is-locked:hover .ach__check {
+  opacity: .55;
+}
+
+.ach.is-locked .ach__check:hover {
+  opacity: 1;
+  background: var(--bg-3);
 }
 
 /* 标签：只用文字 + 单色，不用色相区分类别 */
@@ -1215,6 +1290,15 @@ dt {
   color: var(--text-3);
 }
 
+/* 全服解锁率：比普通标签更弱一级 —— 它是参考信息，不该和「待保存 / 受保护」抢注意力。
+   稀有的走 .tag--rare（accent 色），这条只管非稀有。 */
+.tag--rate {
+  color: var(--text-3);
+  opacity: .82;
+  font-weight: 500;
+  letter-spacing: 0;
+}
+
 /* 随机解锁进度条 -------------------------------------------------------- */
 
 .unlock-bar {
@@ -1229,6 +1313,40 @@ dt {
 
 .unlock-bar[hidden] {
   display: none;
+}
+
+/* 多选操作条：勾选任意成就后出现在列表上方 -------------------------------- */
+
+.sel-bar {
+  display: flex;
+  align-items: center;
+  gap: var(--s3);
+  margin: 0 0 var(--s3);
+  padding: var(--s2) var(--s3);
+  border-radius: var(--r);
+  background: color-mix(in srgb, var(--accent) 10%, var(--bg-1));
+  border: 1px solid color-mix(in srgb, var(--accent) 24%, transparent);
+}
+
+.sel-bar[hidden] {
+  display: none;
+}
+
+.sel-bar__count {
+  flex: none;
+  font-size: var(--t-body);
+  font-weight: 600;
+  color: var(--text-1);
+  font-variant-numeric: tabular-nums;
+}
+
+.sel-bar__acts {
+  display: flex;
+  align-items: center;
+  gap: var(--s1);
+  margin-left: auto;
+  flex-wrap: wrap;
+  justify-content: flex-end;
 }
 
 .unlock-bar__dot {
@@ -2239,6 +2357,48 @@ dt {
   color: var(--text-3);
 }
 
+/* 手动排序列表：每行是「序号 + 名称 + ↑↓」，不是可勾选的 checkbox 行。
+   去掉 .sch-ach 的 pointer 光标与按下缩放 —— 这里点的是按钮，不是整行。 */
+.sch-ach--order {
+  cursor: default;
+  user-select: none;
+}
+
+.sch-ach--order:hover,
+.sch-ach--order:active {
+  background: none;
+  transform: none;
+}
+
+.sch-ach__idx {
+  flex: none;
+  min-width: 18px;
+  font-size: var(--t-micro);
+  font-weight: 600;
+  color: var(--text-3);
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+.sch-ach__acts {
+  flex: none;
+  display: inline-flex;
+  gap: 2px;
+}
+
+.sch-ach__acts .opt {
+  min-width: 24px;
+  padding: 0 6px;
+  height: 22px;
+  line-height: 22px;
+  font-size: var(--t-micro);
+}
+
+.sch-ach__acts .opt[disabled] {
+  opacity: .3;
+  cursor: default;
+}
+
 /* 标题栏的设置入口：图标按钮，和定时入口同一套观感 */
 .chip--icon {
   -webkit-app-region: no-drag;
@@ -2332,6 +2492,26 @@ dt {
   width: 12px;
   height: 12px;
   display: block;
+}
+
+/* 有新版时右侧箭头换成一个小按钮样式的 CTA：「更新到最新版」。
+   这里不能用真的 <button>（外面已经是 button，嵌套按钮非法），所以只用样式表达可点。 */
+.set-row__cta {
+  display: inline-block;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--accent);
+  color: #fff;
+  font-size: var(--t-micro);
+  font-weight: 600;
+  white-space: nowrap;
+  line-height: 16px;
+}
+
+/* CTA 比箭头宽得多，容器不能固定 12px */
+.set-row.is-new .set-row__chev {
+  width: auto;
+  height: auto;
 }
 
 /* 检查更新那一行：结果直接写在描述行里，有新版时整行点亮 */

@@ -33,16 +33,18 @@
     { label: '稀有 < 5%', pct: 5 },
     { label: '稀有 < 10%', pct: 10 }
   ];
-  // 解锁顺序：0 = 随机（默认），1 = 常见先（全服解锁率高的先），2 = 稀有先。
-  // 只影响「按数量随机」模式；指定成就时按你勾选的顺序来。
+  // 解锁顺序：0 = 随机（默认），1 = 常见先（全服解锁率高的先），2 = 稀有先，3 = 手动排序。
+  // 1/2 只影响「按数量随机」模式；指定成就时按你勾选的顺序来，选 3 则可以自己拖顺序。
   var ORDER_OPTIONS = [
     { label: '随机顺序' },
     { label: '常见 → 稀有' },
-    { label: '稀有 → 常见' }
+    { label: '稀有 → 常见' },
+    { label: '手动排序' }
   ];
   function orderText(order) {
     if (order === 1) return '（按稀有度从常见到稀有排序）';
     if (order === 2) return '（按稀有度从稀到常见排序）';
+    if (order === 3) return '（按你手动排的顺序）';
     return '';
   }
 
@@ -64,7 +66,7 @@
       unlock: { active: false, done: 0, total: 0, next: 0 },
       loading: false
     },
-    ui: { tab: 'achievements', query: '', filter: 'all' },
+    ui: { tab: 'achievements', query: '', filter: 'all', sort: 'default', selected: {} },
     pending: { ach: {}, stats: {} },
     saving: false,
     schedule: { jobs: [], loaded: false },
@@ -93,6 +95,23 @@
   function savePickerType(type) {
     try {
       if (window.localStorage) window.localStorage.setItem(PICKER_TYPE_KEY, type);
+    } catch (err) { }
+  }
+
+  // 成就列表的排序方式是个长期偏好：习惯「最稀有优先」的人每次开窗都要重新点一遍太烦。
+  var ACH_SORT_KEY = 'sam.achSort.v1';
+
+  function loadAchSort() {
+    try {
+      var raw = window.localStorage ? window.localStorage.getItem(ACH_SORT_KEY) : null;
+      if (raw && Object.prototype.hasOwnProperty.call(ACH_SORTS, raw) && raw !== 'default') return raw;
+    } catch (err) { }
+    return 'default';
+  }
+
+  function saveAchSort(sort) {
+    try {
+      if (window.localStorage) window.localStorage.setItem(ACH_SORT_KEY, sort);
     } catch (err) { }
   }
 
@@ -363,6 +382,12 @@
       case 'updateResult':
         onUpdateResult(ev);
         break;
+      case 'updateProgress':
+        onUpdateProgress(ev);
+        break;
+      case 'updateInstalled':
+        onUpdateInstalled(ev);
+        break;
       case 'mock':
         if (!state.mock) enterMock();
         break;
@@ -580,6 +605,9 @@
     state.game.appId = num(ev.appId, state.meta.appId);
     if (previousAppId !== state.game.appId) {
       state.game.unlock = { active: false, done: 0, total: 0, next: 0 };
+      // 换游戏了：上一个游戏的勾选没有意义（id 空间不同），清掉。
+      clearSelection();
+      if (els.selBar) setHidden(els.selBar, true);
     }
     state.game.name = ev.name ? String(ev.name) : (state.meta.gameName || '未知游戏');
     if (ev.capsule) state.game.capsule = String(ev.capsule);
@@ -837,11 +865,14 @@
     setHidden(els.tbGame, state.mode !== 'game');
     setActive(els.pickerTypeSeg, 'data-type', state.picker.type);
     setActive(els.achFilterSeg, 'data-filter', state.ui.filter);
+    setActive(els.achSortSeg, 'data-sort', state.ui.sort);
     setActive(els.gameTabs, 'data-tab', state.ui.tab);
 
     var onAchTab = state.ui.tab === 'achievements';
     setHidden(els.achSearchWrap, !onAchTab);
     setHidden(els.achFilterSeg, !onAchTab);
+    // 排序只在「成就」页且确实有成就可排时才出现，统计页/空列表不占位置。
+    setHidden(els.achSortSeg, !onAchTab || state.game.achievements.length === 0);
     setHidden(els.achActions, !onAchTab);
 
     renderSaveButton();
@@ -1100,10 +1131,115 @@
     return String(a.id).toLowerCase().indexOf(q) >= 0;
   }
 
+  // 成就排序。default 保持 Steam 返回的原始顺序（那是游戏内的排列逻辑，通常有意为之）。
+  // 稀有度用 game 里下发的全服解锁率（rarity 是百分比，越小越稀有）；
+  // rarity < 0 表示 Steam 没给这个数字（隐藏成就常见），这类一律沉到最后，
+  // 否则会被当成「0% = 最稀有」排在最前面，反而误导。
+  var ACH_SORTS = {
+    default: null,
+    rarityAsc: function (a, b) {
+      var ra = (a && typeof a.rarity === 'number' && a.rarity >= 0) ? a.rarity : Infinity;
+      var rb = (b && typeof b.rarity === 'number' && b.rarity >= 0) ? b.rarity : Infinity;
+      if (ra !== rb) return ra - rb;
+      return String(a.name).localeCompare(String(b.name), 'zh-Hans-CN');
+    },
+    rarityDesc: function (a, b) {
+      var ra = (a && typeof a.rarity === 'number' && a.rarity >= 0) ? a.rarity : -Infinity;
+      var rb = (b && typeof b.rarity === 'number' && b.rarity >= 0) ? b.rarity : -Infinity;
+      if (ra !== rb) return rb - ra;
+      return String(a.name).localeCompare(String(b.name), 'zh-Hans-CN');
+    },
+    name: function (a, b) {
+      return String(a.name).localeCompare(String(b.name), 'zh-Hans-CN');
+    }
+  };
+
+  function sortAchList(list) {
+    var cmp = ACH_SORTS[state.ui.sort];
+    if (!cmp) return list;
+    // 复制一份再排，别把 state.game.achievements 的顺序改掉（切回「默认」要能还原）
+    return list.slice().sort(cmp);
+  }
+
   function filteredAch() {
-    return state.game.achievements.filter(function (a) {
+    var list = state.game.achievements.filter(function (a) {
       return achMatches(a, desiredAch(a));
     });
+    return sortAchList(list);
+  }
+
+  /* ---------- 多选 ---------- */
+
+  // 选中的成就 id 集合。切换游戏时清空（不同游戏的 id 混在一起没有意义）。
+  function selectedIds() {
+    var out = [];
+    for (var id in state.ui.selected) {
+      if (Object.prototype.hasOwnProperty.call(state.ui.selected, id)) out.push(id);
+    }
+    return out;
+  }
+
+  function selectedCount() {
+    return selectedIds().length;
+  }
+
+  function clearSelection() {
+    state.ui.selected = {};
+  }
+
+  function toggleSelected(id) {
+    if (!id) return;
+    if (state.ui.selected[id]) delete state.ui.selected[id];
+    else state.ui.selected[id] = true;
+  }
+
+  // 只改 DOM，不整表重绘 —— 重绘会丢滚动位置，几百行时尤其明显。
+  function paintSelection() {
+    var n = selectedCount();
+    if (els.selBar) setHidden(els.selBar, n === 0);
+    if (els.selBarCount) els.selBarCount.textContent = '已选 ' + n + ' 项';
+    if (!els.achGrid) return;
+    var rows = els.achGrid.querySelectorAll('.ach');
+    for (var i = 0; i < rows.length; i++) {
+      var id = rows[i].getAttribute('data-id');
+      var on = !!state.ui.selected[id];
+      rows[i].classList.toggle('is-selected', on);
+      rows[i].setAttribute('aria-checked', on ? 'true' : 'false');
+    }
+  }
+
+  // 把当前筛选出来的成就全选上（不是整个游戏，避免误伤看不见的行）。
+  function selectAllVisible() {
+    var list = filteredAch();
+    for (var i = 0; i < list.length; i++) {
+      if (list[i] && list[i].id) state.ui.selected[list[i].id] = true;
+    }
+    paintSelection();
+  }
+
+  // 批量把选中的成就设成解锁 / 锁定。走和单行 toggleAch 同一条 pending 通道，
+  // 所以「保存改动」按钮的计数和撤销都自然生效。
+  function applySelection(achieve) {
+    var ids = selectedIds();
+    if (ids.length === 0) return;
+    var changed = 0;
+    for (var i = 0; i < ids.length; i++) {
+      var a = findAch(ids[i]);
+      if (!a) continue;
+      if (a.protect) continue; // 受保护的成就改不了，静默跳过
+      var cur = desiredAch(a);
+      if (cur === achieve) continue;
+      state.pending.ach[a.id] = achieve;
+      changed++;
+    }
+    if (changed === 0) {
+      toast('info', '没有需要改的', achieve ? '选中的成就都已经解锁了。' : '选中的成就都还没解锁。');
+      return;
+    }
+    renderGame();
+    renderSaveButton();
+    toast('success', achieve ? '已加入解锁队列' : '已加入锁定队列',
+      changed + ' 个成就待保存，记得点右上角「保存改动」。');
   }
 
   function achIconHtml(a, on) {
@@ -1122,9 +1258,17 @@
     if (own(state.pending.ach, a.id)) {
       out.push('<span class="tag tag--ok">待保存</span>');
     }
-    if (isRare(a)) {
-      out.push('<span class="tag tag--rare" title="全服解锁率 ' + fmtPct(a.rarity) + '">' +
-        SVG_RARE + '稀有 ' + fmtPct(a.rarity) + '</span>');
+    // 全服解锁率：只要 Steam 给了数字就显示，不限于「稀有」。
+    // 「这个成就有多少比例的玩家拿到过」本身是有用信息，只在稀有档才显示会让
+    // 绝大多数行看不出难易；稀有的仍然用 tag--rare 的醒目配色区分出来。
+    if (typeof a.rarity === 'number' && a.rarity >= 0) {
+      if (isRare(a)) {
+        out.push('<span class="tag tag--rare" title="全服解锁率 ' + fmtPct(a.rarity) + '">' +
+          SVG_RARE + '稀有 ' + fmtPct(a.rarity) + '</span>');
+      } else {
+        out.push('<span class="tag tag--rate" title="全服解锁率 ' + fmtPct(a.rarity) + '">' +
+          fmtPct(a.rarity) + ' 的玩家已解锁</span>');
+      }
     }
     if (a.protect) {
       out.push('<span class="tag tag--protect">' + SVG_LOCK + '受保护</span>');
@@ -1137,22 +1281,32 @@
     return out.join('');
   }
 
-  // 一行一个成就：图标 | 名称+描述 | 标签 | 勾选。用 grid-template-areas 直接排版，
+  // 一行一个成就：图标 | 名称+描述 | 标签 | 勾选 + 解锁开关。用 grid-template-areas 直接排版，
   // 不再包一层 .ach__body（包裹层会打断 grid 区域布局）。无入场动画：长列表错峰
   // 会让人等，且和首帧分块渲染叠加成两次视觉跳动。
+  //
+  // 交互分层：点整行 = 勾选（多选，用于批量操作）；右侧那个圆勾 = 切换解锁状态。
+  // 以前点整行直接切换解锁，长列表里很容易误触；拆开之后批量操作也有了入口。
   function achCardHtml(a, index) {
     var on = desiredAch(a);
-    var classes = 'ach ' + (on ? 'is-on' : 'is-locked');
+    var selected = !!state.ui.selected[a.id];
+    var classes = 'ach ' + (on ? 'is-on' : 'is-locked') + (selected ? ' is-selected' : '');
     var desc = (a.hidden && !on) ? '隐藏成就：解锁前无法查看描述。' : (a.desc || '暂无描述');
     var out = [];
-    out.push('<button type="button" class="' + classes + '" data-id="' + esc(a.id) + '"');
-    out.push(' aria-pressed="' + (on ? 'true' : 'false') + '">');
+    out.push('<div class="' + classes + '" data-id="' + esc(a.id) + '"');
+    out.push(' role="checkbox" aria-checked="' + (selected ? 'true' : 'false') + '"');
+    out.push(' tabindex="0"');
+    out.push(' title="点击勾选；点右侧圆点切换解锁状态">');
+    out.push('<span class="ach__sel" aria-hidden="true">' + SVG_CHECK + '</span>');
     out.push('<span class="ach__icon">' + achIconHtml(a, on) + '</span>');
     out.push('<span class="ach__name" title="' + esc(a.name) + '">' + esc(a.name) + '</span>');
     out.push('<span class="ach__desc" title="' + esc(desc) + '">' + esc(desc) + '</span>');
     out.push('<span class="ach__foot">' + achTagsHtml(a, on) + '</span>');
-    out.push('<span class="ach__check">' + SVG_CHECK + '</span>');
-    out.push('</button>');
+    out.push('<button type="button" class="ach__check" data-role="toggle"');
+    out.push(' aria-pressed="' + (on ? 'true' : 'false') + '"');
+    out.push(' aria-label="' + (on ? '锁定这个成就' : '解锁这个成就') + '"');
+    out.push(' title="' + (on ? '点击锁定' : '点击解锁') + '">' + SVG_CHECK + '</button>');
+    out.push('</div>');
     return out.join('');
   }
 
@@ -1282,6 +1436,9 @@
 
     if (list.length === 0) {
       els.achGrid.innerHTML = '';
+      // 列表空了就没有可操作的行，多选条一起收起（但选中集合保留：
+      // 切到别的筛选再切回来，勾选还在，符合预期）。
+      if (els.selBar) setHidden(els.selBar, true);
       if (state.game.achievements.length === 0) {
         els.achEmptyTitle.textContent = '这个游戏没有成就';
         els.achEmptyText.textContent = 'Steam 未返回任何成就数据，可能该游戏不支持成就系统。';
@@ -1306,6 +1463,8 @@
   function renderAchGrid(list) {
     els.achGrid.innerHTML = list.map(achCardHtml).join('');
     markLoadedImages();
+    // 重绘后把多选条和勾选态同步回来（换排序/筛选都会重绘整表）
+    paintSelection();
   }
 
   function renderStats() {
@@ -1732,7 +1891,7 @@
       toast('info', '没有可解锁的成就', '该游戏所有可修改的成就都已经解锁了。');
       return;
     }
-    openRandomModal(pool);
+    openUnlockModal(pool, false);
   }
 
   /* ---------- 「指定成就」选择区（随机解锁 / 定时解锁两个弹窗共用） ---------- */
@@ -1786,17 +1945,32 @@
     return out.join('');
   }
 
-  // 绑定选择区：返回 all/none/ids/count，供弹窗的 syncAll 与提交分支调用
-  function bindAchPick(el, items, picked, onChange) {
+  // 绑定选择区：返回 all/none/ids/count，供弹窗的 syncAll 与提交分支调用。
+  // orderIds 是「手动排序」模式下用户排好的 id 数组；不传则按 items 原始顺序返回。
+  function bindAchPick(el, items, picked, onChange, orderIds) {
     var box = el.querySelector('[data-role="achs"]');
     var search = el.querySelector('[data-role="achSearch"]');
     var countEl = el.querySelector('[data-role="achCount"]');
     var query = '';
+    var order = orderIds || null;
 
     function ids() {
       var out = [];
-      for (var i = 0; i < items.length; i++) {
-        if (items[i] && picked[items[i].id]) out.push(items[i].id);
+      if (order && order.length) {
+        // 手动顺序优先：先按排好的顺序输出仍然勾选着的，再补上漏排的（新勾的）。
+        var seen = {};
+        for (var k = 0; k < order.length; k++) {
+          var oid = order[k];
+          if (picked[oid] && !seen[oid]) { out.push(oid); seen[oid] = true; }
+        }
+        for (var i = 0; i < items.length; i++) {
+          var a = items[i];
+          if (a && picked[a.id] && !seen[a.id]) { out.push(a.id); seen[a.id] = true; }
+        }
+        return out;
+      }
+      for (var j = 0; j < items.length; j++) {
+        if (items[j] && picked[items[j].id]) out.push(items[j].id);
       }
       return out;
     }
@@ -1857,11 +2031,32 @@
     };
   }
 
-  function openRandomModal(pool) {
+  /* ---------------------------------------------------------------------------
+     统一的「解锁成就」弹窗
+
+     以前这里是两个弹窗：「随机时间解锁」和「定时解锁」。两者除了开始时刻之外完全一样
+     （都是按间隔逐个解锁、都能选范围/数量/顺序/间隔），维护两份几乎相同的 UI 只会让
+     两边各自漂移（比如「解锁顺序」在指定成就模式下都被藏掉了，用户根本用不到）。
+     现在合成一个：第一层选开始时刻（立刻 / 指定时刻），其余选项两种模式共用。
+     --------------------------------------------------------------------------- */
+
+  function openUnlockModal(pool, startScheduled, presetIds) {
     closeModal();
     var list = Array.isArray(pool) ? pool : [];
-    var sel = { count: 0, gap: 1, rare: 0, mode: 0, order: 0 };
+    var now = new Date();
+    var preset = Array.isArray(presetIds) ? presetIds : null;
+    // when: 0 = 立刻开始，1 = 指定时刻。带 presetIds 进来时直接落到「指定成就」模式。
+    var sel = {
+      when: startScheduled ? 1 : 0,
+      count: 0, gap: 1, rare: 0, mode: preset ? 1 : 0, order: preset ? 3 : 0,
+      hour: now.getHours(), minute: (now.getMinutes() + 5) % 60, second: 0
+    };
     var picked = {};
+    if (preset) {
+      for (var pi0 = 0; pi0 < preset.length; pi0++) {
+        if (preset[pi0]) picked[preset[pi0]] = true;
+      }
+    }
     var el = document.createElement('div');
     el.className = 'modal modal--wide';
     el.setAttribute('role', 'dialog');
@@ -1871,13 +2066,24 @@
     var body = [];
     body.push('<div class="modal__head">');
     body.push('<span class="modal__ico modal__ico--info">' + ICON.info + '</span>');
-    body.push('<h2 class="modal__title">随机时间解锁</h2>');
+    body.push('<h2 class="modal__title">自动解锁</h2>');
     body.push('</div>');
+    body.push('<p class="modal__text">直接在这里逐个解锁，解锁时间会按下面的间隔分散开，' +
+      '看起来像是正常玩出来的；也可以指定一个时刻让它自动开始。</p>');
     var rarityKnown = list.some(function (a) { return a && typeof a.rarity === 'number' && a.rarity >= 0; });
 
     // 说明只讲结果：解锁几个、大概要等多久、中途能不能停。
     // 具体数字交给 syncSummary()，按当前选择实时刷新。
     body.push('<p class="modal__text" data-role="summary"></p>');
+
+    // 第一层：什么时候开始。以前这里是两个独立入口，其实只差这一个选择。
+    body.push(optGroupHtml('when', '开始时刻',
+      [{ label: '立刻开始' }, { label: '指定时刻' }], sel.when));
+    body.push('<div class="sch-block" data-role="whenBox" hidden>');
+    body.push(timeRowHtml(sel.hour, sel.minute, sel.second));
+    body.push('<p class="gap-custom__hint" data-role="timeHint"></p>');
+    body.push('</div>');
+
     body.push(optGroupHtml('mode', '解锁哪些成就',
       [{ label: '按数量随机' }, { label: '指定成就' }], 0));
 
@@ -1925,8 +2131,10 @@
     body.push('<div data-role="randomBox">');
     body.push(groupHtml('rare', '解锁范围', rareItems()));
     body.push(groupHtml('count', '解锁数量', counts));
-    body.push(groupHtml('order', '解锁顺序', ORDER_OPTIONS));
     body.push('</div>');
+    // 解锁顺序对两种模式都有效：指定成就时按所选顺序解开你勾选的那一批，
+    // 所以它不能跟着 randomBox 一起藏掉（以前就是被藏了，指定成就时根本选不了顺序）。
+    body.push(groupHtml('order', '解锁顺序', ORDER_OPTIONS));
     body.push(groupHtml('gap', '解锁间隔', RANDOM_GAPS));
 
     // 自定义间隔：最短 / 最长各填 天、小时、分、秒 四个数字
@@ -1952,6 +2160,14 @@
     body.push('<p class="gap-custom__hint" data-role="gapHint"></p>');
     body.push('</div>');
     body.push('<div data-role="achBox" hidden>' + achPickHtml(list, picked) + '</div>');
+    // 手动排序区：只有「指定成就 + 手动排序」时才出现，列出已勾选的成就并允许上下移动。
+    body.push('<div class="sch-block" data-role="manualOrderBox" hidden>');
+    body.push('<div class="sch-block__head">');
+    body.push('<span class="opt-group__label">解锁顺序（按这里的先后依次解锁）</span>');
+    body.push('</div>');
+    body.push('<div class="sch-achs" data-role="manualOrderList"></div>');
+    body.push('<p class="gap-custom__hint">用 ↑ ↓ 调整先后；列表为空说明还没勾选成就。</p>');
+    body.push('</div>');
 
     parts.push('<div class="modal__body">' + body.join('') + '</div>');
     parts.push('<div class="modal__foot">');
@@ -1968,13 +2184,89 @@
     var okBtn = el.querySelector('[data-role="ok"]');
     var randomBox = el.querySelector('[data-role="randomBox"]');
     var achBox = el.querySelector('[data-role="achBox"]');
-    var pick = bindAchPick(el, list, picked, function () { syncSummary(); });
+    var whenBox = el.querySelector('[data-role="whenBox"]');
+    var timeHint = el.querySelector('[data-role="timeHint"]');
+    var hourInput = el.querySelector('[data-role="hour"]');
+    var minuteInput = el.querySelector('[data-role="minute"]');
+    var secondInput = el.querySelector('[data-role="second"]');
+    var manualOrderBox = el.querySelector('[data-role="manualOrderBox"]');
+    var manualOrderList = el.querySelector('[data-role="manualOrderList"]');
+    // 手动排序用的顺序数组（存成就 id）。勾选/取消时会自动增删，↑↓ 调整先后。
+    // 从多选条带进来的那一批直接沿用用户勾选的顺序。
+    var orderIds = preset ? preset.slice() : [];
+    var pick = bindAchPick(el, list, picked, function () { onPickChanged(); }, orderIds);
     var minInputs = [];
     var maxInputs = [];
     for (var pi = 0; pi < GAP_PARTS.length; pi++) {
       minInputs.push(el.querySelector('[data-role="gapMin' + GAP_PARTS[pi].key + '"]'));
       maxInputs.push(el.querySelector('[data-role="gapMax' + GAP_PARTS[pi].key + '"]'));
     }
+
+    function achById(id) {
+      for (var i = 0; i < list.length; i++) if (list[i] && list[i].id === id) return list[i];
+      return null;
+    }
+
+    // 勾选变化：把新勾的补进 orderIds、取消的移出，然后重画顺序列表。
+    function onPickChanged() {
+      var chosen = {};
+      var cur = pick.ids();
+      for (var i = 0; i < cur.length; i++) chosen[cur[i]] = true;
+      // 去掉不再勾选的
+      var next = [];
+      for (var k = 0; k < orderIds.length; k++) {
+        if (chosen[orderIds[k]]) next.push(orderIds[k]);
+      }
+      // 补上新勾的（追加到末尾，保持已有顺序不变）
+      var seen = {};
+      for (var m = 0; m < next.length; m++) seen[next[m]] = true;
+      for (var j = 0; j < cur.length; j++) {
+        if (!seen[cur[j]]) { next.push(cur[j]); seen[cur[j]] = true; }
+      }
+      orderIds.length = 0;
+      for (var n = 0; n < next.length; n++) orderIds.push(next[n]);
+      paintManualOrder();
+      syncSummary();
+    }
+
+    function paintManualOrder() {
+      if (!manualOrderList) return;
+      var h = [];
+      for (var i = 0; i < orderIds.length; i++) {
+        var a = achById(orderIds[i]);
+        var name = a ? (a.name || a.id) : orderIds[i];
+        h.push('<div class="sch-ach sch-ach--order">');
+        h.push('<span class="sch-ach__idx">' + (i + 1) + '</span>');
+        h.push('<span class="sch-ach__name" title="' + esc(name) + '">' + esc(name) + '</span>');
+        h.push('<span class="sch-ach__acts">');
+        h.push('<button type="button" class="opt" data-role="ordUp" data-id="' + esc(orderIds[i]) + '"' +
+          (i === 0 ? ' disabled' : '') + ' aria-label="上移">↑</button>');
+        h.push('<button type="button" class="opt" data-role="ordDown" data-id="' + esc(orderIds[i]) + '"' +
+          (i === orderIds.length - 1 ? ' disabled' : '') + ' aria-label="下移">↓</button>');
+        h.push('</span>');
+        h.push('</div>');
+      }
+      if (orderIds.length === 0) {
+        h.push('<p class="gap-custom__hint">还没有勾选成就。</p>');
+      }
+      manualOrderList.innerHTML = h.join('');
+    }
+
+    function moveOrder(id, delta) {
+      var idx = -1;
+      for (var i = 0; i < orderIds.length; i++) if (orderIds[i] === id) { idx = i; break; }
+      if (idx < 0) return;
+      var to = idx + delta;
+      if (to < 0 || to >= orderIds.length) return;
+      var tmp = orderIds[idx];
+      orderIds[idx] = orderIds[to];
+      orderIds[to] = tmp;
+      paintManualOrder();
+      syncSummary();
+    }
+
+    // 带预选进来时，先把顺序列表画出来（否则用户切到手动排序会看到空列表）。
+    if (preset) { onPickChanged(); }
 
     function readParts(inputs) {
       var total = 0;
@@ -2021,14 +2313,36 @@
     }
 
     // 弹窗里所有随选择变化的东西都走这里：顶部说明、自定义间隔提示、开始按钮文案。
-    // 数量、范围、间隔任意一项改动都会重算，所以说明里的数字永远和实际执行一致。
+    // 数量、范围、间隔、开始时刻任意一项改动都会重算，所以说明里的数字永远和实际执行一致。
+    function targetDate() {
+      var c = readClock(hourInput, minuteInput, secondInput);
+      sel.hour = c.hour;
+      sel.minute = c.minute;
+      sel.second = c.second;
+      return nextAt(c.hour, c.minute, c.second);
+    }
+
     function syncSummary() {
       var plan = planFor();
       var gap = RANDOM_GAPS[sel.gap] || RANDOM_GAPS[1];
       var manual = sel.mode === 1;
+      var scheduled = sel.when === 1;
+      // 手动排序只在「指定成就 + 手动排序」时才有意义
+      var manualOrder = manual && sel.order === 3;
       setHidden(customBox, !gap.custom);
       setHidden(randomBox, manual);
       setHidden(achBox, !manual);
+      setHidden(whenBox, !scheduled);
+      setHidden(manualOrderBox, !manualOrder);
+
+      var target = scheduled ? targetDate() : null;
+      if (timeHint && scheduled && target) {
+        var near = target.getTime() - Date.now() < 60000
+          ? '（时间很近，可能来不及预热 Steam，建议至少留 1 分钟）' : '';
+        timeHint.textContent = dayLabel(target) + ' ' + clockShort(target) +
+          ' 开始（' + countdownText(target) + '）' + near;
+      }
+
       if (manual) {
         // 指定成就模式下候选数由勾选决定，耗时要按勾选数重算，
         // 否则会沿用「按数量随机」档位的 n，把预计耗时算成整个候选池的长度。
@@ -2041,23 +2355,33 @@
         gapHint.textContent = '每个成就之间随机等 ' + fmtGap(plan.lo) + ' – ' + fmtGap(plan.hi) + '。';
       }
 
+      // 「指定时刻」时所有文案都要带上开始时间，否则用户看不出这是定时任务。
+      var whenPrefix = scheduled && target
+        ? '将在 ' + dayLabel(target) + ' ' + clockShort(target) + ' '
+        : '';
+      var tailNote = scheduled
+        ? '到点前请保持本工具和 Steam 都开着；中途可以在标题栏的定时任务里取消，已经解锁的不会回退。'
+        : '过程中可以随时点进度条上的「停止」，已经解锁的成就不会回退。';
+
       if (summaryText) {
         if (manual) {
           var ml = [];
           if (plan.n <= 0) {
             ml.push('在下面的列表里勾选要解锁的成就，每个成就之间仍会随机等一段时间，看起来才像正常玩出来的。');
           } else {
-            ml.push('将按顺序解锁你勾选的 ' + plan.n + ' 个成就，每两个之间随机等 ' + fmtGap(plan.lo) +
+            ml.push(whenPrefix + '按顺序解锁你勾选的 ' + plan.n + ' 个成就' + orderText(sel.order) +
+              '，每两个之间随机等 ' + fmtGap(plan.lo) +
               (plan.hi > plan.lo ? '到 ' + fmtGap(plan.hi) : '') +
               '，预计耗时 ' + durationText(plan) + '。');
           }
-          ml.push('过程中可以随时点进度条上的「停止」，已经解锁的成就不会回退。');
+          ml.push(tailNote);
           summaryText.textContent = ml.join('\n');
         } else if (plan.avail <= 0) {
           summaryText.textContent = '当前范围里没有可解锁的成就。换一个更大的范围试试。';
         } else {
           var lines = [];
-          lines.push('将解锁 ' + plan.n + ' 个成就' + orderText(sel.order) + '，每两个之间随机等 ' + fmtGap(plan.lo) +
+          lines.push(whenPrefix + '解锁 ' + plan.n + ' 个成就' + orderText(sel.order) +
+            '，每两个之间随机等 ' + fmtGap(plan.lo) +
             (plan.hi > plan.lo ? '到 ' + fmtGap(plan.hi) : '') +
             '，预计耗时 ' + durationText(plan) + '。');
           if (rarityKnown) {
@@ -2071,13 +2395,14 @@
               }
             }
           }
-          lines.push('过程中可以随时点进度条上的「停止」，已经解锁的成就不会回退。');
+          lines.push(tailNote);
           summaryText.textContent = lines.join('\n');
         }
       }
 
       if (okBtn) {
-        okBtn.textContent = plan.n > 0 ? '开始解锁 ' + plan.n + ' 个' : '开始解锁';
+        var count = plan.n > 0 ? '（' + plan.n + ' 个）' : '';
+        okBtn.textContent = scheduled ? '排入定时' + count : '开始解锁' + (plan.n > 0 ? ' ' + plan.n + ' 个' : '');
         okBtn.disabled = manual && plan.n <= 0;
       }
     }
@@ -2086,6 +2411,13 @@
       customBox.addEventListener('input', syncSummary);
       customBox.addEventListener('change', syncSummary);
     }
+    // 时刻输入框改动要立刻刷新倒计时与「排入定时」文案
+    var clockInputs = [hourInput, minuteInput, secondInput];
+    for (var ci = 0; ci < clockInputs.length; ci++) {
+      if (!clockInputs[ci]) continue;
+      clockInputs[ci].addEventListener('input', syncSummary);
+      clockInputs[ci].addEventListener('change', syncSummary);
+    }
 
     el.addEventListener('click', function (e) {
       var hit = e.target.closest ? e.target.closest('[data-role]') : null;
@@ -2093,6 +2425,8 @@
       // 成就选择区的全选/清空不是 .opt-group 里的选项，先拦掉
       if (role === 'achAll') { pick.all(); return; }
       if (role === 'achNone') { pick.none(); return; }
+      if (role === 'ordUp') { moveOrder(hit.getAttribute('data-id'), -1); return; }
+      if (role === 'ordDown') { moveOrder(hit.getAttribute('data-id'), 1); return; }
 
       var opt = e.target.closest ? e.target.closest('.opt') : null;
       if (opt) {
@@ -2119,48 +2453,69 @@
         return;
       }
       if (role === 'ok') {
+        var scheduled = sel.when === 1;
+        var ids = null;
         if (sel.mode === 1) {
-          var ids = pick.ids();
+          ids = pick.ids();
           if (ids.length === 0) {
             toast('info', '还没有选成就', '先在列表里勾选要解锁的成就。');
             return;
           }
-          var mg = RANDOM_GAPS[sel.gap] || RANDOM_GAPS[1];
-          var mlo = mg.custom ? readCustom().minGap : mg.min;
-          var mhi = mg.custom ? readCustom().maxGap : mg.max;
-          startRandomUnlock({
-            count: 0,
-            minGap: mlo,
-            maxGap: mhi,
-            delay: Math.min(5, mlo),
-            rareOnly: false,
-            rarePct: RARE_PCT,
-            achievements: ids
+        } else {
+          var avail = poolFor(sel.rare).length;
+          if (avail <= 0) {
+            toast('info', '这个范围没有可解锁的成就',
+              RARE_OPTIONS[sel.rare] && RARE_OPTIONS[sel.rare].pct > 0
+                ? '换个更大的范围吧，当前范围里没有满足条件的成就。'
+                : '该游戏所有可修改的成就都已经解锁了。');
+            return;
+          }
+        }
+
+        var g2 = RANDOM_GAPS[sel.gap] || RANDOM_GAPS[1];
+        var lo2 = g2.custom ? readCustom().minGap : g2.min;
+        var hi2 = g2.custom ? readCustom().maxGap : g2.max;
+        var rarePct2 = (RARE_OPTIONS[sel.rare] || RARE_OPTIONS[0]).pct;
+        var count2 = 0;
+        if (sel.mode !== 1) {
+          var opts2 = activeCounts();
+          count2 = (opts2[sel.count] || opts2[0]).value;
+        }
+
+        if (scheduled) {
+          // 定时：交给主机的调度器，到点由独立 worker 进程执行，本窗口可以关掉。
+          var when = targetDate();
+          if (when.getTime() - Date.now() < 5000) {
+            toast('info', '时间太近', '请把开始时刻设在至少几秒之后，否则来不及预热 Steam。');
+            return;
+          }
+          send('schedule/create', {
+            appId: state.game.appId,
+            gameName: state.game.name,
+            at: Math.floor(when.getTime() / 1000),
+            minGap: lo2,
+            maxGap: hi2,
+            count: count2,
+            rareOnly: sel.mode !== 1 && rarePct2 > 0,
+            rarePct: rarePct2 > 0 ? rarePct2 : RARE_PCT,
+            order: sel.order,
+            language: state.meta.language,
+            achievements: ids || []
           });
+          closeModal();
           return;
         }
-        var avail = poolFor(sel.rare).length;
-        if (avail <= 0) {
-          toast('info', '这个范围没有可解锁的成就',
-            RARE_OPTIONS[sel.rare] && RARE_OPTIONS[sel.rare].pct > 0
-              ? '换个更大的范围吧，当前范围里没有满足条件的成就。'
-              : '该游戏所有可修改的成就都已经解锁了。');
-          return;
-        }
-        var gap = RANDOM_GAPS[sel.gap] || RANDOM_GAPS[1];
-        var opts = activeCounts();
-        var entry = opts[sel.count] || opts[0];
-        var lo = gap.custom ? readCustom().minGap : gap.min;
-        var hi = gap.custom ? readCustom().maxGap : gap.max;
-        var rarePct = (RARE_OPTIONS[sel.rare] || RARE_OPTIONS[0]).pct;
+
+        // 立刻：走原来的一键随机解锁通道
         startRandomUnlock({
-          count: entry.value,
-          minGap: lo,
-          maxGap: hi,
-          delay: Math.min(5, lo),
-          rareOnly: rarePct > 0,
-          rarePct: rarePct > 0 ? rarePct : RARE_PCT,
-          order: sel.order
+          count: count2,
+          minGap: lo2,
+          maxGap: hi2,
+          delay: Math.min(5, lo2),
+          rareOnly: sel.mode !== 1 && rarePct2 > 0,
+          rarePct: rarePct2 > 0 ? rarePct2 : RARE_PCT,
+          order: sel.order,
+          achievements: ids || []
         });
       }
     });
@@ -2840,240 +3195,16 @@
     send('schedule/create', job);
   }
 
-  /* ---------- 游戏页：给当前游戏定一个时刻 ---------- */
+  /* ---------- 游戏库：批量定时 ---------- */
 
-  function onScheduleGame() {
-    if (state.game.loading) return;
-    var pool = randomCandidates();
-    if (pool.length === 0) {
-      toast('info', '没有可解锁的成就', '该游戏所有可修改的成就都已经解锁了。');
-      return;
-    }
-    openScheduleGameModal(pool);
-  }
-
-  function openScheduleGameModal(pool) {
-    closeModal();
-    var list = Array.isArray(pool) ? pool : [];
-    var sel = { count: 0, gap: 0, rare: 0, hour: 22, minute: 22, second: 0, mode: 0, order: 0, pace: 0 };
-    var picked = {};
-    var el = document.createElement('div');
-    el.className = 'modal modal--wide';
-    el.setAttribute('role', 'dialog');
-    el.setAttribute('aria-modal', 'true');
-
-    // 组顺序按「先决定什么，再决定细节」排：时刻 → 节奏 → 解锁什么 → 怎么排。
-    // 「立刻解锁」提到节奏层：它不是「间隔多少秒」的一档，选它时下面的间隔组整组收起。
-    var body = [];
-    body.push('<div class="modal__head">');
-    body.push('<span class="modal__ico modal__ico--info">' + ICON.info + '</span>');
-    body.push('<h2 class="modal__title">定时解锁</h2>');
-    body.push('</div>');
-    body.push('<p class="modal__text" data-role="summary"></p>');
-    body.push('<div class="sch-block">');
-    body.push(timeRowHtml(sel.hour, sel.minute, sel.second));
-    body.push('<p class="gap-custom__hint" data-role="timeHint"></p>');
-    body.push('</div>');
-    body.push(optGroupHtml('pace', '解锁节奏', PACE_OPTIONS, 0));
-    body.push(optGroupHtml('mode', '解锁哪些成就',
-      [{ label: '按数量随机' }, { label: '指定成就' }], 0));
-    body.push('<div data-role="randomBox">');
-    body.push('<div data-role="rareBox">' + optGroupHtml('rare', '解锁范围', schedRareItems(list), 0) + '</div>');
-    body.push('<div data-role="countBox">' + optGroupHtml('count', '解锁数量', countOptions(list.length), 0) + '</div>');
-    body.push(optGroupHtml('order', '解锁顺序', ORDER_OPTIONS, 0));
-    body.push('</div>');
-    body.push('<div data-role="achBox" hidden>' + achPickHtml(list, picked) + '</div>');
-    body.push('<div data-role="gapBox">' + optGroupHtml('gap', '解锁间隔', schedGaps(), 0) + '</div>');
-
-    var parts = [];
-    parts.push('<div class="modal__body">' + body.join('') + '</div>');
-    parts.push('<div class="modal__foot">');
-    parts.push('<button type="button" class="btn btn--ghost" data-role="cancel">取消</button>');
-    parts.push('<button type="button" class="btn btn--primary" data-role="ok">排入定时</button>');
-    parts.push('</div>');
-    el.innerHTML = parts.join('');
-
-    var prevFocus = focusReturnTarget();
-    var summaryText = el.querySelector('[data-role="summary"]');
-    var timeHint = el.querySelector('[data-role="timeHint"]');
-    var hourInput = el.querySelector('[data-role="hour"]');
-    var minuteInput = el.querySelector('[data-role="minute"]');
-    var secondInput = el.querySelector('[data-role="second"]');
-    var okBtn = el.querySelector('[data-role="ok"]');
-    var randomBox = el.querySelector('[data-role="randomBox"]');
-    var achBox = el.querySelector('[data-role="achBox"]');
-    var gapBox = el.querySelector('[data-role="gapBox"]');
-    var pick = bindAchPick(el, list, picked, function () { syncAll(); });
-
-    function targetDate() {
-      var c = readClock(hourInput, minuteInput, secondInput);
-      sel.hour = c.hour;
-      sel.minute = c.minute;
-      sel.second = c.second;
-      return nextAt(c.hour, c.minute, c.second);
-    }
-
-    // 节奏层决定 minGap/maxGap：立刻 = 0/0，按间隔 = 下面选的那一档。
-    function currentGap() {
-      if (sel.pace === 0) return { min: 0, max: 0 };
-      var gaps = schedGaps();
-      return gaps[sel.gap] || gaps[0];
-    }
-
-    function syncAll() {
-      var target = targetDate();
-      var manual = sel.mode === 1;
-      setHidden(randomBox, manual);
-      setHidden(achBox, !manual);
-      setHidden(gapBox, sel.pace === 0);
-      var poolNow = schedPool(list, sel.rare);
-      var opts = countOptions(poolNow.length);
-      var pickedOpt = opts[sel.count] || opts[0];
-      var n = manual ? pick.count() : (pickedOpt.value > 0 ? Math.min(pickedOpt.value, poolNow.length) : poolNow.length);
-      var gap = currentGap();
-      var delay = Math.min(5, gap.min);
-      var totalLow = n > 0 ? delay + (n - 1) * gap.min : 0;
-      var totalHigh = n > 0 ? delay + (n - 1) * gap.max : 0;
-      var clock = clockShort(target);
-
-      if (timeHint) {
-        var near = target.getTime() - Date.now() < 60000 ? '（时间很近，可能来不及预热 Steam，建议至少留 1 分钟）' : '';
-        timeHint.textContent = dayLabel(target) + ' ' + clock + ' 开始（' + countdownText(target) + '）' + near;
-      }
-      // 立刻解锁时「整轮大约 0 秒」读着别扭，换一句专门的说法。
-      var tail = isInstantGap(gap)
-        ? '全部在同一秒立刻连续解锁。'
-        : gapText(gap) + '，整轮大约 ' + spanText(totalLow, totalHigh) + '。';
-
-
-      if (summaryText) {
-        if (manual) {
-          var ml = [];
-          if (n <= 0) {
-            ml.push('在下面的列表里勾选 ' + dayLabel(target) + ' ' + clock + ' 要解锁的成就。');
-          } else {
-            ml.push('将在 ' + dayLabel(target) + ' ' + clock + ' 按顺序解锁你勾选的 ' + n + ' 个成就，' + tail);
-          }
-          ml.push('到点前请保持本工具和 Steam 都开着；中途可以在标题栏的定时任务里取消，已经解锁的不会回退。');
-          summaryText.textContent = ml.join('\n');
-        } else if (poolNow.length <= 0) {
-          summaryText.textContent = '当前范围里没有可解锁的成就。换一个更大的范围试试。';
-        } else {
-          var lines = [];
-          lines.push('将在 ' + dayLabel(target) + ' ' + clock + ' 开始解锁 ' + n + ' 个成就' + orderText(sel.order) + '，' + tail);
-          var pct = (RARE_OPTIONS[sel.rare] || RARE_OPTIONS[0]).pct;
-          if (pct > 0) {
-            lines.push('候选里的 ' + poolNow.length + ' 个成就都属于全服解锁率低于 ' + pct + '% 的稀有成就。');
-          }
-          lines.push('到点前请保持本工具和 Steam 都开着；中途可以在标题栏的定时任务里取消，已经解锁的不会回退。');
-          summaryText.textContent = lines.join('\n');
-        }
-      }
-      if (okBtn) {
-        okBtn.textContent = n > 0 ? '排入定时（' + n + ' 个）' : '排入定时';
-        okBtn.disabled = manual && n <= 0;
-      }
-    }
-
-    if (hourInput) hourInput.addEventListener('input', syncAll);
-    if (hourInput) hourInput.addEventListener('change', syncAll);
-    if (minuteInput) minuteInput.addEventListener('input', syncAll);
-    if (minuteInput) minuteInput.addEventListener('change', syncAll);
-    if (secondInput) secondInput.addEventListener('input', syncAll);
-    if (secondInput) secondInput.addEventListener('change', syncAll);
-
-    el.addEventListener('click', function (e) {
-      var hit = e.target.closest ? e.target.closest('[data-role]') : null;
-      var role = hit ? hit.getAttribute('data-role') : '';
-      if (role === 'achAll') { pick.all(); return; }
-      if (role === 'achNone') { pick.none(); return; }
-      if (role === 'quick') {
-        applyTimeQuick(hit, hourInput, minuteInput, secondInput);
-        syncAll();
-        return;
-      }
-
-      var opt = e.target.closest ? e.target.closest('.opt') : null;
-      if (opt) {
-        var g = opt.closest('.opt-group');
-        if (!g) return;
-        var key = g.getAttribute('data-key');
-        sel[key] = Number(opt.getAttribute('data-value')) || 0;
-        var btns = g.querySelectorAll('.opt');
-        for (var i = 0; i < btns.length; i++) {
-          if (btns[i] === opt) btns[i].classList.add('is-active');
-          else btns[i].classList.remove('is-active');
-        }
-        if (key === 'rare') {
-          sel.count = 0;
-          var box = el.querySelector('[data-role="countBox"]');
-          if (box) box.innerHTML = optGroupHtml('count', '解锁数量', countOptions(schedPool(list, sel.rare).length), 0);
-        }
-        syncAll();
-        return;
-      }
-      if (role === 'cancel') {
-        closeModal();
-        return;
-      }
-      if (role === 'ok') {
-        var manual = sel.mode === 1;
-        var target = targetDate();
-        var gap = currentGap();
-        var base = {
-          appId: state.game.appId,
-          gameName: state.game.name || ('App ' + state.game.appId),
-          at: Math.floor(target.getTime() / 1000),
-          minGap: gap.min,
-          maxGap: gap.max,
-          language: state.meta.language || 'english'
-        };
-        base.order = sel.order;
-        if (manual) {
-          var ids = pick.ids();
-          if (ids.length === 0) {
-            toast('info', '还没有选成就', '先在列表里勾选要定时解锁的成就。');
-            return;
-          }
-          base.count = 0;
-          base.rareOnly = false;
-          base.rarePct = RARE_PCT;
-          base.order = 0;   // 指定成就按勾选顺序解锁，排序选项不参与
-          base.achievements = ids;
-          submitSchedule(base);
-          return;
-        }
-        var poolNow = schedPool(list, sel.rare);
-        if (poolNow.length <= 0) {
-          toast('info', '这个范围没有可解锁的成就', '换个更大的范围吧，当前范围里没有满足条件的成就。');
-          return;
-        }
-        var opts = countOptions(poolNow.length);
-        var entry = opts[sel.count] || opts[0];
-        var pct = (RARE_OPTIONS[sel.rare] || RARE_OPTIONS[0]).pct;
-        base.count = entry.value;
-        base.rareOnly = pct > 0;
-        base.rarePct = pct > 0 ? pct : RARE_PCT;
-        submitSchedule(base);
-      }
-    });
-
-    els.modalRoot.innerHTML = '';
-    els.modalRoot.appendChild(el);
-    setHidden(els.modalRoot, false);
-    modalState = { el: el, prevFocus: prevFocus, kind: 'scheduleGame' };
-    syncAll();
-    focusDialog(el);
-  }
-
-  /* ---------- 游戏库：多个游戏同一分钟 ---------- */
-
-  // 批量定时跟着筛选走：筛到「试玩」再点批量，就只给试玩排任务。
+  // 游戏库工具栏的「定时批量解锁」：拿当前筛选出来的游戏列表去排定时。
+  // 用 filteredGames() 而不是 state.picker.games，这样用户先按类型/搜索筛过之后，
+  // 批量弹窗里就只出现他正在看的那些游戏。
   function onScheduleBatch() {
     var games = filteredGames();
-    if (!games || games.length === 0) {
-      toast('info', '没有可选的游戏',
-        state.picker.games.length > 0
+    if (games.length === 0) {
+      toast('info', '没有可定时的游戏',
+        state.picker.query
           ? '当前筛选下没有游戏，换个类型或清空搜索后再试。'
           : '等游戏库扫描完成后再试。');
       return;
@@ -3839,6 +3970,7 @@
     els.achSearch = document.getElementById('achSearch');
     els.achSearchClear = document.getElementById('achSearchClear');
     els.achFilterSeg = document.getElementById('achFilterSeg');
+    els.achSortSeg = document.getElementById('achSortSeg');
     els.achActions = document.getElementById('achActions');
     els.btnSave = document.getElementById('btnSave');
     els.saveSpinner = document.getElementById('saveSpinner');
@@ -3865,13 +3997,13 @@
     els.btnRefresh = document.getElementById('btnRefresh');
     els.btnReset = document.getElementById('btnReset');
     els.btnRandom = document.getElementById('btnRandom');
-    els.randomLabel = document.getElementById('randomLabel');
-    els.btnSchedule = document.getElementById('btnSchedule');
     els.unlockBar = document.getElementById('unlockBar');
     els.unlockBarText = document.getElementById('unlockBarText');
     els.unlockBarFill = document.getElementById('unlockBarFill');
     els.btnUnlockStop = document.getElementById('btnUnlockStop');
     els.achGrid = document.getElementById('achGrid');
+    els.selBar = document.getElementById('selBar');
+    els.selBarCount = document.getElementById('selBarCount');
     els.achEmpty = document.getElementById('achEmpty');
     els.achEmptyTitle = document.getElementById('achEmptyTitle');
     els.achEmptyText = document.getElementById('achEmptyText');
@@ -4093,6 +4225,19 @@
   // 把 lastUpdate 归一成一份可渲染的状态，两个弹窗共用，
   // 免得「检查中 / 失败 / 已最新 / 有新版」四个分支各写一遍。
   function updateView() {
+    // 安装中/安装失败优先显示：这时「检查更新」的结论已经不重要了，用户要看的是进度。
+    var it = installRowText();
+    if (it) {
+      var failed = installState && installState.phase === 'failed';
+      var done = installState && installState.phase === 'done';
+      return {
+        busy: !failed && !done,
+        installing: !failed && !done,
+        newer: !failed,
+        cls: failed ? 'about-result--warn' : 'about-result--new',
+        text: it, row: it
+      };
+    }
     if (updatePending) {
       return { busy: true, cls: '', text: '正在检查更新…', row: '正在检查更新…' };
     }
@@ -4162,6 +4307,64 @@
     updatePending = false;
     lastUpdate = ev || null;
     refreshUpdateUi();
+  }
+
+  /* ---------- 自动更新：下载 → 校验 → 替换 → 重启 ---------- */
+
+  // 安装阶段的状态。放在模块级，和 lastUpdate 一样能跨弹窗存活。
+  var installState = null;   // null | { phase, pct, failure }
+  var installTimer = null;
+
+  function requestInstallUpdate(view) {
+    if (!hasBridge()) {
+      toast('info', '演示模式', '装到本机后才能自动更新。');
+      return;
+    }
+    if (installState && installState.phase !== 'failed') return;
+    installState = { phase: 'starting', pct: 0 };
+    refreshUpdateUi();
+    clearInstallTimer();
+    // 下载几十 MB，给足时间；超时只提示，不谎报成功。
+    installTimer = window.setTimeout(function () {
+      installTimer = null;
+      if (!installState || installState.phase === 'done') return;
+      installState = { phase: 'failed', failure: '下载超时了，请检查网络后重试。' };
+      refreshUpdateUi();
+    }, 180000);
+    send('app/installUpdate', { url: view.url || '', tag: view.tag || '' });
+  }
+
+  function clearInstallTimer() {
+    if (installTimer) { window.clearTimeout(installTimer); installTimer = null; }
+  }
+
+  function onUpdateProgress(ev) {
+    if (!installState) installState = { phase: 'downloading', pct: 0 };
+    installState.phase = ev.phase || 'downloading';
+    if (typeof ev.pct === 'number') installState.pct = Math.max(0, Math.min(100, ev.pct));
+    if (ev.failure) { installState.phase = 'failed'; installState.failure = ev.failure; }
+    refreshUpdateUi();
+  }
+
+  function onUpdateInstalled(ev) {
+    clearInstallTimer();
+    installState = { phase: 'done' };
+    refreshUpdateUi();
+    toast('success', '更新已就绪', '正在重启到新版本…');
+  }
+
+  // 安装进度覆盖在「更新」那一行的描述里，用户不用另开一个弹窗盯进度。
+  function installRowText() {
+    if (!installState) return null;
+    var p = installState.phase;
+    if (p === 'starting') return '正在准备下载…';
+    if (p === 'downloading') return '正在下载更新… ' + Math.round(installState.pct || 0) + '%';
+    if (p === 'extracting') return '正在解压…';
+    if (p === 'replacing') return '正在替换文件…';
+    if (p === 'restarting') return '正在重启…';
+    if (p === 'done') return '更新完成，正在重启…';
+    if (p === 'failed') return '更新失败 · ' + (installState.failure || '点一下重试');
+    return null;
   }
 
   function openUrl(url) {
@@ -4262,7 +4465,6 @@
     parts.push(settingsRowHtml('about', '关于', '版本 ' + appVersion() + ' · 赞赏作者'));
     parts.push(settingsRowHtml('update', '检查更新', ''));
     parts.push(settingsRowHtml('home', '项目主页', 'github.com/Knight003300/SAM-Modern'));
-    parts.push(settingsRowHtml('latest', '下载最新版', '在浏览器打开发布页'));
     parts.push('</div>');
     parts.push('</div>');
     parts.push('<div class="modal__foot">');
@@ -4272,16 +4474,24 @@
 
     var updateRow = el.querySelector('[data-role="update"]');
     var updateDesc = el.querySelector('[data-desc="update"]');
+    var updateChev = updateRow ? updateRow.querySelector('.set-row__chev') : null;
 
-    // 更新状态在设置里就能看到，不用先进「关于」：检查中、已最新、有新版、失败都只占这一行。
+    // 更新状态在设置里就能看到，不用先进「关于」：检查中、已最新、有新版、下载中、失败都只占这一行。
+    // 有新版时右侧箭头换成「更新到最新版」，点一下就直接下载并替换，不用再开浏览器。
     function renderUpdate() {
       var v = updateView();
       updateDesc.textContent = v.row;
       updateRow.classList.toggle('is-new', !!v.newer);
-      // 不用 disabled：按钮一旦禁用，焦点会掉到 body 上，检查完还得用鼠标重新点。
-      // 这里只标记状态，点击时靠 updateView().busy 拦住重复请求。
       updateRow.classList.toggle('is-busy', !!v.busy);
       updateRow.setAttribute('aria-disabled', v.busy ? 'true' : 'false');
+      if (updateChev) {
+        if (v.newer && !v.busy) {
+          updateChev.innerHTML = '<span class="set-row__cta">' +
+            (v.installing ? '正在更新…' : '更新到最新版') + '</span>';
+        } else {
+          updateChev.innerHTML = SVG_CHEV;
+        }
+      }
     }
 
     el.addEventListener('click', function (e) {
@@ -4291,13 +4501,13 @@
       if (role === 'cancel') { closeModal(); return; }
       if (role === 'about') { openAboutModal(); return; }
       if (role === 'home') { openUrl(HOME_URL); return; }
-      if (role === 'latest') { openUrl(appReleasesUrl()); return; }
       if (role !== 'update') return;
       var v = updateView();
       if (v.busy) return;
-      // 已经有新版本时，这一行直接变成「打开发布页」；否则重新查一次。
-      if (v.newer) openUrl(v.url);
-      else requestUpdate();
+      // 有新版：直接走「下载 → 校验 → 替换 → 重启」的自动更新；
+      // 没有新版（或上次失败）：重新查一次。
+      if (v.newer) { requestInstallUpdate(v); return; }
+      requestUpdate();
     });
 
     swapModal(el, 'settings', { onUpdate: renderUpdate, fallbackFocus: els.btnSettings });
@@ -4402,7 +4612,6 @@
       '<img class="reward-item__img" src="reward-wechat.png" alt="微信赞赏码" />' +
       '<figcaption class="reward-item__cap">微信赞赏</figcaption></figure>');
     parts.push('</div>');
-    parts.push('<p class="gap-custom__hint">用支付宝或微信扫一扫即可，不用加好友。</p>');
     parts.push('</div>');
     parts.push('<div class="modal__foot">');
     parts.push('<button type="button" class="btn btn--ghost" data-role="back">返回关于</button>');
@@ -4555,6 +4764,18 @@
         renderGame();
       });
     }
+    if (els.achSortSeg) {
+      els.achSortSeg.addEventListener('click', function (e) {
+        var btn = e.target.closest ? e.target.closest('.seg__item') : null;
+        if (!btn) return;
+        var sort = btn.getAttribute('data-sort');
+        if (!sort || sort === state.ui.sort) return;
+        state.ui.sort = sort;
+        saveAchSort(sort);
+        setActive(els.achSortSeg, 'data-sort', sort);
+        renderGame();
+      });
+    }
     if (els.achActions) {
       els.achActions.addEventListener('click', function (e) {
         var btn = e.target.closest ? e.target.closest('[data-act]') : null;
@@ -4565,17 +4786,56 @@
     }
     if (els.achGrid) {
       els.achGrid.addEventListener('click', function (e) {
-        var card = e.target.closest ? e.target.closest('.ach') : null;
-        if (!card) return;
-        var id = card.getAttribute('data-id');
-        if (id) toggleAch(id);
+        var row = e.target.closest ? e.target.closest('.ach') : null;
+        if (!row) return;
+        var id = row.getAttribute('data-id');
+        if (!id) return;
+        // 点右侧那个圆勾 = 切换解锁状态（原来的整行行为搬到这里）；
+        // 点行的其它地方 = 勾选 / 取消勾选。
+        var toggle = e.target.closest ? e.target.closest('[data-role="toggle"]') : null;
+        if (toggle) { toggleAch(id); return; }
+        toggleSelected(id);
+        paintSelection();
+      });
+      // 键盘可达：空格/回车勾选，Delete 无意义所以不绑。
+      els.achGrid.addEventListener('keydown', function (e) {
+        if (e.key !== ' ' && e.key !== 'Enter') return;
+        var row = e.target.closest ? e.target.closest('.ach') : null;
+        if (!row) return;
+        e.preventDefault();
+        var id = row.getAttribute('data-id');
+        if (!id) return;
+        toggleSelected(id);
+        paintSelection();
       });
     }
-    if (els.btnSave) els.btnSave.addEventListener('click', onSave);
-    if (els.btnRefresh) els.btnRefresh.addEventListener('click', onRefreshGame);
+    if (els.selBar) {
+      els.selBar.addEventListener('click', function (e) {
+        var btn = e.target.closest ? e.target.closest('[data-sel]') : null;
+        if (!btn) return;
+        var act = btn.getAttribute('data-sel');
+        if (act === 'all') { selectAllVisible(); return; }
+        if (act === 'none') { clearSelection(); paintSelection(); return; }
+        if (act === 'unlock') { applySelection(true); return; }
+        if (act === 'lock') { applySelection(false); return; }
+        if (act === 'auto') {
+          // 只对勾选的这批走「按间隔逐个解锁」：直接打开自动解锁弹窗并预选它们。
+          var ids = selectedIds();
+          if (ids.length === 0) return;
+          var pool = [];
+          for (var i = 0; i < ids.length; i++) {
+            var a = findAch(ids[i]);
+            if (a) pool.push(a);
+          }
+          if (pool.length === 0) return;
+          openUnlockModal(pool, false, ids.slice());
+          return;
+        }
+      });
+    }
+    if (els.btnSave) els.btnSave.addEventListener('click', onSave);    if (els.btnRefresh) els.btnRefresh.addEventListener('click', onRefreshGame);
     if (els.btnReset) els.btnReset.addEventListener('click', onReset);
     if (els.btnRandom) els.btnRandom.addEventListener('click', onRandomUnlock);
-    if (els.btnSchedule) els.btnSchedule.addEventListener('click', onScheduleGame);
     if (els.btnUnlockStop) els.btnUnlockStop.addEventListener('click', onStopRandomUnlock);
 
     if (els.statBody) {
@@ -4750,6 +5010,7 @@
   function boot() {
     loadProgress();
     state.picker.type = loadPickerType();
+    state.ui.sort = loadAchSort();
     cacheEls();
     bindWindowControls();
     bindPicker();
