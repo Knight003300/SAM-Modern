@@ -136,7 +136,7 @@ namespace SAM.Modern
                 long parsed;
                 if (long.TryParse(arg, NumberStyles.Integer, CultureInfo.InvariantCulture, out parsed) == false || parsed <= 0)
                 {
-                    MessageBox.Show("无法从命令行参数解析应用 ID。", "SAM Modern",
+                    MessageBox.Show("无法从命令行参数解析应用 ID。", AppInfo.DisplayName,
                         MessageBoxButtons.OK, MessageBoxIcon.Error);
                     return;
                 }
@@ -152,7 +152,7 @@ namespace SAM.Modern
             if (string.IsNullOrEmpty(installPath) == false &&
                 string.Equals(Path.GetFullPath(installPath), Path.GetFullPath(Application.StartupPath), StringComparison.OrdinalIgnoreCase))
             {
-                MessageBox.Show("本工具拒绝从 Steam 安装目录中运行。", "SAM Modern",
+                MessageBox.Show("本工具拒绝从 Steam 安装目录中运行。", AppInfo.DisplayName,
                     MessageBoxButtons.OK, MessageBoxIcon.Error);
                 return;
             }
@@ -178,20 +178,20 @@ namespace SAM.Modern
                 {
                     text = "无法连接到 Steam：" + error.Failure + Environment.NewLine + error.Message;
                 }
-                MessageBox.Show(text, "SAM Modern", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                MessageBox.Show(text, AppInfo.DisplayName, MessageBoxButtons.OK, MessageBoxIcon.Error);
                 return;
             }
             catch (DllNotFoundException error)
             {
                 Log.Write("dll missing", error);
-                MessageBox.Show("你触发了异常错误！" + Environment.NewLine + error.Message, "SAM Modern",
+                MessageBox.Show("你触发了异常错误！" + Environment.NewLine + error.Message, AppInfo.DisplayName,
                     MessageBoxButtons.OK, MessageBoxIcon.Error);
                 return;
             }
             catch (Exception error)
             {
                 Log.Write("init failed", error);
-                MessageBox.Show("初始化失败：" + Environment.NewLine + error.Message, "SAM Modern",
+                MessageBox.Show("初始化失败：" + Environment.NewLine + error.Message, AppInfo.DisplayName,
                     MessageBoxButtons.OK, MessageBoxIcon.Error);
                 return;
             }

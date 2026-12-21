@@ -1,5 +1,5 @@
 /* =============================================================================
-   SAM Modern — 界面样式
+   SAM中文重构版 — 界面样式
    设计约束（改动前先读）：
    · 间距只用 4 / 8 / 12 / 16 / 24 / 32 / 48（8pt 网格）
    · 圆角全站一档 8px；只有进度条端点用 99px
@@ -180,32 +180,8 @@ dt {
 }
 
 .brand__mark svg {
-  width: 18px;
-  height: 18px;
-}
-
-.brand__text {
-  display: flex;
-  align-items: baseline;
-  gap: var(--s2);
-  min-width: 0;
-}
-
-.brand__title {
-  overflow: hidden;
-  font-size: var(--t-body);
-  font-weight: 600;
-  color: var(--text-1);
-  white-space: nowrap;
-  text-overflow: ellipsis;
-}
-
-.brand__sub {
-  font-size: var(--t-micro);
-  font-weight: 600;
-  letter-spacing: .04em;
-  color: var(--text-3);
-  white-space: nowrap;
+  width: 22px;
+  height: 22px;
 }
 
 .titlebar__meta {
@@ -2404,18 +2380,23 @@ dt {
   -webkit-app-region: no-drag;
   cursor: pointer;
   padding: 0;
-  width: 18px;
+  width: 20px;
+  height: 20px;
   justify-content: center;
+  border-radius: var(--r);
+  transition: color var(--dur) var(--ease), background var(--dur) var(--ease),
+    transform 110ms var(--ease-press);
 }
 
 .chip--icon svg {
-  width: 13px;
-  height: 13px;
+  width: 14px;
+  height: 14px;
   display: block;
 }
 
 .chip--icon:hover {
   color: var(--text-1);
+  background: var(--bg-2);
 }
 
 .chip--icon:active {
@@ -2751,10 +2732,6 @@ dt {
 }
 
 @media (max-width: 980px) {
-  .brand__sub {
-    display: none;
-  }
-
   .seg__item {
     padding: 0 var(--s2);
   }

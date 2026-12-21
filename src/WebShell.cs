@@ -329,7 +329,7 @@ namespace SAM.Modern
                     "界面引擎（WebView2）初始化失败：" + Environment.NewLine + error.Message +
                     Environment.NewLine + Environment.NewLine +
                     "请安装 Microsoft Edge WebView2 运行时后重试。",
-                    "SAM Modern", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                    AppInfo.DisplayName, MessageBoxButtons.OK, MessageBoxIcon.Error);
                 this.Close();
             }
         }

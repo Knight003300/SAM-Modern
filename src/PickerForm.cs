@@ -84,7 +84,7 @@ namespace SAM.Modern
         private bool _scanning;
 
         public PickerForm(SteamHost host)
-            : base("SAM Modern  ·  游戏库")
+            : base(AppInfo.DisplayName + "  ·  游戏库")
         {
             this._host = host;
 

@@ -107,24 +107,17 @@ internal static class IconGen
                 g.PixelOffsetMode = PixelOffsetMode.HighQuality;
                 g.Clear(Color.Transparent);
 
-                float pad = big * 0.045f;
+                float unit = big / 24f;
+                float pad = unit * 1.5f;
                 var box = new RectangleF(pad, pad, big - pad * 2, big - pad * 2);
-                float radius = big * 0.235f;
+                float radius = unit * 5.75f;
                 using (GraphicsPath round = RoundedRect(box, radius))
-                using (var brush = new LinearGradientBrush(box, Color.FromArgb(124, 92, 255), Color.FromArgb(74, 168, 255), 45f))
+                using (var brush = new SolidBrush(Color.FromArgb(255, 77, 141, 255)))
                 {
                     g.FillPath(brush, round);
                 }
 
-                using (var glow = new LinearGradientBrush(box, Color.FromArgb(70, 255, 255, 255), Color.FromArgb(0, 255, 255, 255), 90f))
-                {
-                    using (GraphicsPath round = RoundedRect(box, radius))
-                    {
-                        g.FillPath(glow, round);
-                    }
-                }
-
-                DrawTrophy(g, big);
+                DrawBrandMark(g, unit);
             }
 
             var small = new Bitmap(size, size, PixelFormat.Format32bppArgb);
@@ -140,62 +133,71 @@ internal static class IconGen
         }
     }
 
-    private static void DrawTrophy(Graphics g, int big)
+    private static void DrawBrandMark(Graphics g, float unit)
     {
-        float S = big;
-        using (var white = new SolidBrush(Color.FromArgb(246, 255, 255, 255)))
+        Color ink = Color.FromArgb(255, 237, 237, 240);
+
+        using (var white = new SolidBrush(ink))
         {
-            using (var path = new GraphicsPath())
+            using (var cup = new GraphicsPath())
             {
-                float left = S * 0.305f, right = S * 0.695f, top = S * 0.255f;
-                path.AddLine(left, top, right, top);
-                path.AddBezier(right, top, right - S * 0.005f, S * 0.50f, S * 0.60f, S * 0.615f, S * 0.5f, S * 0.615f);
-                path.AddBezier(S * 0.5f, S * 0.615f, S * 0.40f, S * 0.615f, left + S * 0.005f, S * 0.50f, left, top);
-                path.CloseFigure();
-                g.FillPath(white, path);
+                cup.AddLine(Point(unit, 7f, 5.1f), Point(unit, 17f, 5.1f));
+                cup.AddLine(Point(unit, 17f, 5.1f), Point(unit, 17f, 9.6f));
+                cup.AddBezier(
+                    Point(unit, 17f, 9.6f),
+                    Point(unit, 17f, 12.15f),
+                    Point(unit, 15.55f, 14.2f),
+                    Point(unit, 13.15f, 15.05f));
+                cup.AddLine(Point(unit, 13.15f, 15.05f), Point(unit, 13.15f, 17.1f));
+                cup.AddLine(Point(unit, 13.15f, 17.1f), Point(unit, 15.9f, 17.1f));
+                cup.AddLine(Point(unit, 15.9f, 17.1f), Point(unit, 15.9f, 19.3f));
+                cup.AddLine(Point(unit, 15.9f, 19.3f), Point(unit, 8.1f, 19.3f));
+                cup.AddLine(Point(unit, 8.1f, 19.3f), Point(unit, 8.1f, 17.1f));
+                cup.AddLine(Point(unit, 8.1f, 17.1f), Point(unit, 10.85f, 17.1f));
+                cup.AddLine(Point(unit, 10.85f, 17.1f), Point(unit, 10.85f, 15.05f));
+                cup.AddBezier(
+                    Point(unit, 10.85f, 15.05f),
+                    Point(unit, 8.45f, 14.2f),
+                    Point(unit, 7f, 12.15f),
+                    Point(unit, 7f, 9.6f));
+                cup.CloseFigure();
+                g.FillPath(white, cup);
+            }
+        }
+
+        using (var handlePen = new Pen(ink, unit * 1.8f))
+        {
+            handlePen.StartCap = LineCap.Round;
+            handlePen.EndCap = LineCap.Round;
+            handlePen.LineJoin = LineJoin.Round;
+
+            using (var left = new GraphicsPath())
+            {
+                left.AddLine(Point(unit, 7f, 6.8f), Point(unit, 4.5f, 6.8f));
+                left.AddBezier(
+                    Point(unit, 4.5f, 6.8f),
+                    Point(unit, 4.5f, 9.35f),
+                    Point(unit, 5.55f, 11.05f),
+                    Point(unit, 7.5f, 11.8f));
+                g.DrawPath(handlePen, left);
             }
 
-            DrawTrophyBody(g, white, S);
-        }
-
-        DrawTrophyArcs(g, S);
-    }
-
-    private static void DrawTrophyBody(Graphics g, Brush white, float S)
-    {
-        float stemW = S * 0.072f;
-        g.FillRectangle(white, S * 0.5f - stemW / 2, S * 0.60f, stemW, S * 0.105f);
-        using (var wing = RoundedRect(new RectangleF(S * 0.30f, S * 0.70f, S * 0.40f, S * 0.075f), S * 0.037f))
-        {
-            g.FillPath(white, wing);
-        }
-    }
-
-    private static void DrawTrophyArcs(Graphics g, float S)
-    {
-        using (var pen = new Pen(Color.FromArgb(238, 255, 255, 255), Math.Max(1.4f, S * 0.028f)))
-        {
-            pen.StartCap = LineCap.Round;
-            pen.EndCap = LineCap.Round;
-            g.DrawArc(pen, new RectangleF(S * 0.155f, S * 0.285f, S * 0.24f, S * 0.245f), 90, 210);
-            g.DrawArc(pen, new RectangleF(S * 0.605f, S * 0.285f, S * 0.24f, S * 0.245f), -120, 210);
-        }
-
-        using (var spark = new SolidBrush(Color.FromArgb(235, 255, 255, 255)))
-        {
-            var star = new[]
+            using (var right = new GraphicsPath())
             {
-                new PointF(S * 0.775f, S * 0.185f),
-                new PointF(S * 0.805f, S * 0.245f),
-                new PointF(S * 0.865f, S * 0.275f),
-                new PointF(S * 0.805f, S * 0.305f),
-                new PointF(S * 0.775f, S * 0.365f),
-                new PointF(S * 0.745f, S * 0.305f),
-                new PointF(S * 0.685f, S * 0.275f),
-                new PointF(S * 0.745f, S * 0.245f)
-            };
-            g.FillPolygon(spark, star);
+                right.AddLine(Point(unit, 17f, 6.8f), Point(unit, 19.5f, 6.8f));
+                right.AddBezier(
+                    Point(unit, 19.5f, 6.8f),
+                    Point(unit, 19.5f, 9.35f),
+                    Point(unit, 18.45f, 11.05f),
+                    Point(unit, 16.5f, 11.8f));
+                g.DrawPath(handlePen, right);
+            }
         }
+    }
+
+    private static PointF Point(float unit, float x, float y)
+    {
+        return new PointF(unit * x, unit * y);
     }
 
     private static GraphicsPath RoundedRect(RectangleF r, float radius)

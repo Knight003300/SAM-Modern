@@ -1,5 +1,5 @@
 /* =============================================================================
-   SAM Modern — 前端逻辑（纯原生 JS，无框架、无构建）
+   SAM中文重构版 — 前端逻辑（纯原生 JS，无框架、无构建）
    协议来源：modern/BRIDGE.md
    ============================================================================= */
 (function () {
@@ -821,14 +821,6 @@
   }
 
   function renderTitlebar() {
-    if (state.mode === 'picker') {
-      els.brandSub.textContent = state.picker.total > 0
-        ? '共 ' + state.picker.total + ' 个游戏 · 选择要管理的游戏'
-        : '成就与统计编辑工具';
-    } else {
-      els.brandSub.textContent = state.game.name ? state.game.name : '成就与统计编辑工具';
-      els.brandSub.title = state.game.name || '';
-    }
     setHidden(els.mockChip, !state.mock);
     if (state.mock) {
       els.mockChip.title = '当前为演示数据，未连接 Steam';
@@ -843,7 +835,7 @@
     }
     els.brandMark.title = state.mode === 'game'
       ? '返回游戏库（Esc 也可返回）'
-      : (state.mock ? '返回游戏列表（演示模式）' : 'Steam 成就管理器');
+      : (state.mock ? '返回游戏列表（演示模式）' : 'SAM中文重构版');
     renderScheduleChip();
   }
 
@@ -3946,7 +3938,6 @@
      --------------------------------------------------------------------------- */
 
   function cacheEls() {
-    els.brandSub = document.getElementById('brandSub');
     els.brandMark = document.querySelector('.brand__mark');
     els.mockChip = document.getElementById('mockChip');
     els.userChip = document.getElementById('userChip');
@@ -4198,7 +4189,7 @@
   /* ---------- 设置 / 关于 / 检查更新 / 赞赏作者 ---------- */
 
   var SVG_CHEV = '<svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M4.4 2.6 8 6l-3.6 3.4"/></svg>';
-  var SVG_GEAR = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="2.1"/><path d="M8 1.9v1.5M8 12.6v1.5M14.1 8h-1.5M3.4 8H1.9M12.3 3.7l-1.1 1.1M4.8 11.2l-1.1 1.1M12.3 12.3l-1.1-1.1M4.8 4.8 3.7 3.7"/></svg>';
+  var SVG_GEAR = '<svg viewBox="0 0 16 16" fill="currentColor" fill-rule="evenodd"><path d="M7.11 1.66h1.78l.41 1.67 1.09.45 1.46-.89 1.26 1.26-.89 1.46.45 1.09 1.67.41v1.78l-1.67.41-.45 1.09.89 1.46-1.26 1.26-1.46-.89-1.09.45-.41 1.67H7.11l-.41-1.67-1.09-.45-1.46.89-1.26-1.26.89-1.46-.45-1.09-1.67-.41V7.11l1.67-.41.45-1.09-.89-1.46 1.26-1.26 1.46.89 1.09-.45.41-1.67ZM8 5.65a2.35 2.35 0 1 0 0 4.7 2.35 2.35 0 0 0 0-4.7Z"/></svg>';
   var HOME_URL = 'https://github.com/Knight003300/SAM-Modern';
   var RELEASES_URL = 'https://github.com/Knight003300/SAM-Modern/releases/latest';
 
@@ -4535,7 +4526,7 @@
     parts.push('<h2 class="modal__title">关于</h2>');
     parts.push('</div>');
     parts.push('<div class="about-hero">');
-    parts.push('<span class="about-hero__name">Steam 成就管理器 · SAM</span>');
+    parts.push('<span class="about-hero__name">SAM中文重构版</span>');
     parts.push('<span class="about-hero__ver">v' + esc(appVersion()) + '</span>');
     parts.push('</div>');
     parts.push('<p class="modal__text">用来查看、编辑和解锁 Steam 成就与统计的小工具。' +
@@ -4602,8 +4593,6 @@
     parts.push('<span class="modal__ico modal__ico--info">' + ICON.success + '</span>');
     parts.push('<h2 class="modal__title">赞赏作者</h2>');
     parts.push('</div>');
-    parts.push('<p class="modal__text">这个工具一直是免费的。如果它帮你省了点时间，' +
-      '可以扫下面的码请作者喝杯咖啡，多少都行，心意到了就好。</p>');
     parts.push('<div class="reward-grid">');
     parts.push('<figure class="reward-item">' +
       '<img class="reward-item__img" src="reward-alipay.jpg" alt="支付宝收款码" />' +
@@ -5071,7 +5060,7 @@
   }
 
   window.SAM = {
-    version: '2.0.0',
+    version: '2.1',
     handleEvent: handleEvent,
     mock: enterMock,
     getState: function () {

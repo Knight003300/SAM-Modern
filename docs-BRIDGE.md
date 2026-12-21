@@ -1,4 +1,4 @@
-# SAM Modern — UI ⇄ C# 通信协议（唯一契约）
+# SAM中文重构版 — UI ⇄ C# 通信协议（唯一契约）
 
 页面由 C# 主进程用 WebView2 加载，地址 `https://sam.ui/index.html`（虚拟主机映射到磁盘 ui 目录）。
 网络在 WebView2 里做（图片直接用 <img> 加载 CDN）；C# 只提供 Steam API 数据。

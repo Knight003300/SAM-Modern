@@ -49,7 +49,7 @@ namespace SAM.Modern
         private const double DefaultRarePercent = 5.0;
 
         public GameForm(SteamHost host, long appId)
-            : base("SAM Modern  ·  成就管理")
+            : base(AppInfo.DisplayName + "  ·  成就管理")
         {
             Log.Write("GameForm ctor begin appId=" + appId);
             this._host = host;
